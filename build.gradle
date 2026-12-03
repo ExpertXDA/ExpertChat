@@ -1,0 +1,109 @@
+plugins {
+    id 'java'
+}
+
+group = 'ru.expertchat'
+version = '1.1.0-dev.1'
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://libraries.minecraft.net'
+        content { includeGroup 'com.mojang' }
+    }
+    maven {
+        url = 'https://repo.papermc.io/repository/maven-public/'
+        content { includeGroup 'io.papermc.paper'; includeGroup 'net.md-5' }
+    }
+    maven {
+        url = 'https://maven.maxhenkel.de/repository/public'
+        content { includeGroup 'de.maxhenkel.voicechat' }
+    }
+}
+
+configurations {
+    bundled
+    implementation.extendsFrom bundled
+}
+
+def bridgeVersion = '4.0.0-dev.1'
+def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
+def localBridgeBundle = new File(System.getProperty('user.home'),
+        "codex-work/expertbridge-4-media/dist-dev1/ExpertBridge-${bridgeVersion}-binary.zip")
+def bridgeApiFile = providers.gradleProperty('expertBridgeApi')
+        .orElse(providers.environmentVariable('EXPERTBRIDGE_API_JAR'))
+def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it) }.orElse(providers.provider { localBridgeBundle })
+def verifiedBridgeApi = layout.buildDirectory.file("sdk/${bridgeApiName}")
+def prepareBridgeApi = tasks.register('prepareBridgeApi') {
+    inputs.file(bridgeApiFile.map { file(it) }.orElse(bridgeBundle)).optional()
+    outputs.file(verifiedBridgeApi)
+    doLast {
+        File target = verifiedBridgeApi.get().asFile
+        target.parentFile.mkdirs()
+        byte[] api
+        if (bridgeApiFile.isPresent()) {
+            api = file(bridgeApiFile.get()).bytes
+        } else {
+            File bundle = bridgeBundle.get()
+            if (!bundle.isFile()) {
+                throw new GradleException("ExpertBridge ${bridgeVersion} SDK missing. Set -PexpertBridgeApi=<api jar> or -PexpertBridgeBundle=<binary zip>.")
+            }
+            new java.util.zip.ZipFile(bundle).withCloseable { zip ->
+                def entry = zip.getEntry("jars/api/${bridgeApiName}")
+                if (entry == null) {
+                    throw new GradleException("ExpertBridge archive lacks ${bridgeApiName}")
+                }
+                zip.getInputStream(entry).withCloseable { api = it.bytes }
+            }
+        }
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance('SHA-256').digest(api))
+        if (sha != 'a7ffe6639ec0cddc8f0387c8ee4b70182fbc9d2f60714869ec2fcb365b07cb86') {
+            throw new GradleException("Wrong ExpertBridge ${bridgeVersion} API SHA-256: ${sha}")
+        }
+        target.bytes = api
+    }
+}
+
+dependencies {
+    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    compileOnly 'net.luckperms:api:5.5'
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.27'
+    compileOnly files(verifiedBridgeApi).builtBy(prepareBridgeApi)
+    bundled('org.xerial:sqlite-jdbc:3.51.1.0') { transitive = false }
+    bundled('org.postgresql:postgresql:42.7.11') { transitive = false }
+    bundled 'com.twelvemonkeys.imageio:imageio-webp:3.15.3'
+    testImplementation 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation files(verifiedBridgeApi).builtBy(prepareBridgeApi)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+def pluginVersion = version.toString()
+processResources {
+    inputs.property('pluginVersion', pluginVersion)
+    filteringCharset = 'UTF-8'
+    filesMatching('plugin.yml') { expand(version: pluginVersion) }
+}
+
+jar {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    from { configurations.bundled.collect { zipTree(it) } }
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'META-INF/services/java.sql.Driver'
+    exclude '**/module-info.class'
+}
+
+test {
+    useJUnitPlatform()
+}

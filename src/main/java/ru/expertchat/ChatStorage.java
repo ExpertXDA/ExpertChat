@@ -1,0 +1,584 @@
+package ru.expertchat;
+
+import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
+import org.bukkit.configuration.ConfigurationSection;
+import ru.expertchat.ChatModel.Card;
+import ru.expertchat.ChatModel.Message;
+import ru.expertchat.ChatModel.Penalty;
+import ru.expertchat.ChatModel.Preferences;
+import ru.expertchat.ChatModel.Report;
+import ru.expertchat.api.ExpertChatApi.Content;
+import ru.expertchat.api.ExpertChatApi.Restriction;
+import ru.expertchat.voice.CallHistoryEntry;
+
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+final class ChatStorage implements AutoCloseable {
+    private static final GsonComponentSerializer JSON = GsonComponentSerializer.gson();
+    private static final String MESSAGE_COLUMNS = "m.id,m.destination,m.author,m.author_name,m.peer,m.world,m.kind,m.text,m.body,m.created,m.reply,m.attachment,m.edited,m.deleted,m.pinned";
+    private final ThreadPoolExecutor executor;
+    private final Logger logger;
+    private final Setup setup;
+    private final AtomicBoolean closing = new AtomicBoolean();
+    private final CompletableFuture<Void> closed = new CompletableFuture<>();
+    private Connection connection;
+    private volatile boolean ready;
+
+    record Setup(boolean postgres, String url, String user, String password, int queue,
+                 long messages, long direct, long cards, long audit) {
+        static Setup read(Path directory, ConfigurationSection config) {
+            String driver = config.getString("driver", "sqlite");
+            boolean postgres = "postgresql".equalsIgnoreCase(driver);
+            if (!postgres && !"sqlite".equalsIgnoreCase(driver)) {
+                throw new IllegalArgumentException("Invalid storage driver " + driver);
+            }
+            String filename = config.getString("sqlite-file", "expertchat.sqlite");
+            if (!filename.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}")) {
+                throw new IllegalArgumentException("sqlite-file must be a plain filename");
+            }
+            String url = postgres ? config.getString("postgresql.url", "") : "jdbc:sqlite:" + directory.resolve(filename);
+            int queue = config.getInt("queue-capacity", 2048);
+            if (postgres && !url.startsWith("jdbc:postgresql://") || queue < 32 || queue > 65536) {
+                throw new IllegalArgumentException("Invalid storage connection or queue capacity");
+            }
+            return new Setup(postgres, url, config.getString("postgresql.user", ""), config.getString("postgresql.password", ""),
+                    queue, retention(config, "messages"), retention(config, "private"),
+                    retention(config, "cards"), retention(config, "audit"));
+        }
+
+        private static long retention(ConfigurationSection config, String name) {
+            int days = config.getInt("retention-days." + name, -1);
+            if (days < 1 || days > 3650) {
+                throw new IllegalArgumentException("Invalid retention-days." + name);
+            }
+            return Duration.ofDays(days).toMillis();
+        }
+    }
+
+    record UserData(Preferences preferences, List<Penalty> penalties) {}
+    record Cursor(long created, UUID id) {}
+    record DraftKey(UUID player, UUID session, long request) {}
+    record DraftWrite(UUID message, boolean created) {}
+    record DirectPeer(UUID player, String name) {}
+
+    ChatStorage(Setup setup, Logger logger) {
+        this.setup = setup;
+        this.logger = logger;
+        executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(setup.queue), work -> {
+            Thread thread = new Thread(work, "ExpertChat-SQL");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    CompletableFuture<Void> open() {
+        return submit(() -> {
+            Driver driver = setup.postgres ? new org.postgresql.Driver() : new org.sqlite.JDBC();
+            Properties properties = new Properties();
+            if (setup.postgres) {
+                properties.setProperty("user", setup.user);
+                properties.setProperty("password", setup.password);
+                properties.setProperty("connectTimeout", "5");
+                properties.setProperty("socketTimeout", "10");
+            }
+            connection = driver.connect(setup.url, properties);
+            try (Statement sql = connection.createStatement()) {
+                if (!setup.postgres) {
+                    sql.execute("PRAGMA journal_mode=WAL");
+                    sql.execute("PRAGMA foreign_keys=ON");
+                    sql.execute("PRAGMA busy_timeout=5000");
+                }
+                String bytes = setup.postgres ? "BYTEA" : "BLOB";
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_message (id TEXT PRIMARY KEY,destination TEXT NOT NULL,author TEXT,author_name TEXT NOT NULL,peer TEXT,world TEXT,kind TEXT NOT NULL,text TEXT NOT NULL,search_text TEXT,body TEXT NOT NULL,created BIGINT NOT NULL,reply TEXT,attachment TEXT,edited BIGINT NOT NULL DEFAULT 0,deleted INTEGER NOT NULL DEFAULT 0,pinned INTEGER NOT NULL DEFAULT 0)");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_message_dest ON ec_message(destination,created,id)");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_message_created ON ec_message(created)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audience (message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,viewer TEXT NOT NULL,PRIMARY KEY(message,viewer))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_draft_receipt (player TEXT NOT NULL,session TEXT NOT NULL,request_id BIGINT NOT NULL,message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,PRIMARY KEY(player,session,request_id))");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_audience_viewer ON ec_audience(viewer,message)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_pref (player TEXT NOT NULL,setting TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(player,setting))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_ignore (player TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(player,target))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_identity (player TEXT PRIMARY KEY,name TEXT NOT NULL,lookup TEXT NOT NULL,seen BIGINT NOT NULL)");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_identity_lookup ON ec_identity(lookup,seen)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_card (id TEXT PRIMARY KEY,message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,type TEXT NOT NULL,items " + bytes + " NOT NULL,expires BIGINT NOT NULL)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_penalty (id TEXT PRIMARY KEY,player TEXT NOT NULL,kind TEXT NOT NULL,actor TEXT NOT NULL,reason TEXT NOT NULL,created BIGINT NOT NULL,expires BIGINT NOT NULL,revoked_by TEXT,revoked_at BIGINT NOT NULL DEFAULT 0)");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_penalty_player ON ec_penalty(player,created)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_reaction (message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,player TEXT NOT NULL,reaction TEXT NOT NULL,PRIMARY KEY(message,player,reaction))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_report (id TEXT PRIMARY KEY,message TEXT NOT NULL,author TEXT NOT NULL,reason TEXT NOT NULL,created BIGINT NOT NULL,handled_by TEXT,UNIQUE(message,author))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audit (created BIGINT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,context TEXT NOT NULL)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_call (id TEXT NOT NULL,kind TEXT NOT NULL,organizer TEXT NOT NULL,participants TEXT NOT NULL,invitee TEXT,started BIGINT NOT NULL,ended BIGINT NOT NULL,outcome TEXT NOT NULL)");
+            }
+            migrateSearchText();
+            purgeNow();
+            ready = true;
+            return null;
+        });
+    }
+
+    boolean ready() { return ready; }
+    int queued() { return executor.getQueue().size(); }
+
+    CompletableFuture<UserData> user(UUID player, String name) {
+        return submit(() -> {
+            update("INSERT INTO ec_identity(player,name,lookup,seen) VALUES(?,?,?,?) ON CONFLICT(player) DO UPDATE SET name=excluded.name,lookup=excluded.lookup,seen=excluded.seen",
+                    player, name, name.toLowerCase(Locale.ROOT), System.currentTimeMillis());
+            Map<String, String> values = new HashMap<>();
+            Set<UUID> ignored = new HashSet<>();
+            try (PreparedStatement sql = sql("SELECT setting,value FROM ec_pref WHERE player=?", player);
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    values.put(rows.getString(1), rows.getString(2));
+                }
+            }
+            try (PreparedStatement sql = sql("SELECT target FROM ec_ignore WHERE player=?", player);
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    ignored.add(UUID.fromString(rows.getString(1)));
+                }
+            }
+            return new UserData(new Preferences(values, ignored), readPenalties(player, 0));
+        });
+    }
+
+    CompletableFuture<UUID> player(String name) {
+        return submit(() -> {
+            try (PreparedStatement sql = sql("SELECT player FROM ec_identity WHERE lookup=? ORDER BY seen DESC LIMIT 1", name.toLowerCase(Locale.ROOT));
+                 ResultSet rows = sql.executeQuery()) {
+                return rows.next() ? uuid(rows.getString(1)) : null;
+            }
+        });
+    }
+
+    CompletableFuture<Integer> preference(UUID player, String key, String value) {
+        return submit(() -> update("INSERT INTO ec_pref(player,setting,value) VALUES(?,?,?) ON CONFLICT(player,setting) DO UPDATE SET value=excluded.value",
+                player, key, value));
+    }
+
+    CompletableFuture<Integer> ignore(UUID player, UUID other, boolean ignored) {
+        return submit(() -> ignored
+                ? update("INSERT INTO ec_ignore(player,target) VALUES(?,?) ON CONFLICT DO NOTHING", player, other)
+                : update("DELETE FROM ec_ignore WHERE player=? AND target=?", player, other));
+    }
+
+    CompletableFuture<UUID> save(Message message, Set<UUID> viewers, Card card) {
+        return submit(() -> transaction(() -> {
+            insertMessage(message, viewers, card);
+            return message.id();
+        }));
+    }
+
+    private void insertMessage(Message message, Set<UUID> viewers, Card card) throws SQLException {
+        update("INSERT INTO ec_message(id,destination,author,author_name,peer,world,kind,text,search_text,body,created,reply,attachment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                message.id(), message.destination(), message.author(), message.authorName(), message.peer(), message.world(),
+                message.kind(), message.text(), searchable(message.text()), JSON.serialize(message.body()), message.created(), message.reply(), message.attachment());
+        addAudience(message.id(), viewers);
+        if (card != null) {
+            update("INSERT INTO ec_card(id,message,type,items,expires) VALUES(?,?,?,?,?)",
+                    card.id(), message.id(), card.type(), card.items(), card.expires());
+        }
+    }
+
+    CompletableFuture<UUID> draftReceipt(DraftKey key) {
+        return submit(() -> draftReceiptNow(key));
+    }
+
+    private UUID draftReceiptNow(DraftKey key) throws SQLException {
+        try (PreparedStatement sql = sql("SELECT message FROM ec_draft_receipt WHERE player=? AND session=? AND request_id=?",
+                key.player, key.session, key.request); ResultSet rows = sql.executeQuery()) {
+            return rows.next() ? uuid(rows.getString(1)) : null;
+        }
+    }
+
+    CompletableFuture<DraftWrite> saveDraft(DraftKey key, Message message, Card card) {
+        return submit(() -> transaction(() -> {
+            UUID existing = draftReceiptNow(key);
+            if (existing != null) {
+                return new DraftWrite(existing, false);
+            }
+            insertMessage(message, Set.of(key.player), card);
+            int accepted = update("INSERT INTO ec_draft_receipt(player,session,request_id,message) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                    key.player, key.session, key.request, message.id());
+            if (accepted == 0) {
+                update("DELETE FROM ec_message WHERE id=?", message.id());
+                return new DraftWrite(draftReceiptNow(key), false);
+            }
+            return new DraftWrite(message.id(), true);
+        }));
+    }
+
+    CompletableFuture<UUID> recordAudience(UUID message, Set<UUID> viewers) {
+        return submit(() -> transaction(() -> {
+            addAudience(message, viewers);
+            return message;
+        }));
+    }
+
+    CompletableFuture<Set<UUID>> audience(UUID message) {
+        return submit(() -> {
+            Set<UUID> result = new HashSet<>();
+            try (PreparedStatement sql = sql("SELECT viewer FROM ec_audience WHERE message=?", message);
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) result.add(uuid(rows.getString(1)));
+            }
+            return Set.copyOf(result);
+        });
+    }
+
+    private void addAudience(UUID message, Set<UUID> viewers) throws SQLException {
+        if (viewers.isEmpty()) {
+            return;
+        }
+        try (PreparedStatement sql = sql("INSERT INTO ec_audience(message,viewer) VALUES(?,?) ON CONFLICT DO NOTHING")) {
+            for (UUID viewer : viewers) {
+                sql.setString(1, message.toString());
+                sql.setString(2, viewer.toString());
+                sql.addBatch();
+            }
+            sql.executeBatch();
+        }
+    }
+
+    private void migrateSearchText() throws SQLException {
+        if (setup.postgres) {
+            update("ALTER TABLE ec_message ADD COLUMN IF NOT EXISTS search_text TEXT");
+        } else {
+            boolean exists;
+            try (ResultSet columns = connection.getMetaData().getColumns(null, null, "ec_message", "search_text")) {
+                exists = columns.next();
+            }
+            if (!exists) {
+                update("ALTER TABLE ec_message ADD COLUMN search_text TEXT");
+            }
+        }
+        while (true) {
+            Map<String, String> page = new HashMap<>();
+            try (PreparedStatement sql = sql("SELECT id,text FROM ec_message WHERE search_text IS NULL LIMIT 512");
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    page.put(rows.getString(1), searchable(rows.getString(2)));
+                }
+            }
+            if (page.isEmpty()) {
+                return;
+            }
+            try (PreparedStatement sql = sql("UPDATE ec_message SET search_text=? WHERE id=?")) {
+                for (var entry : page.entrySet()) {
+                    sql.setString(1, entry.getValue());
+                    sql.setString(2, entry.getKey());
+                    sql.addBatch();
+                }
+                sql.executeBatch();
+            }
+        }
+    }
+
+    private static String searchable(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor before, String search, int limit) {
+        return history(viewer, destination, before, true, search, limit);
+    }
+
+    CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor cursor, boolean older, String search, int limit) {
+        return submit(() -> {
+            StringBuilder query = new StringBuilder("SELECT ").append(MESSAGE_COLUMNS)
+                    .append(" FROM ec_message m JOIN ec_audience a ON m.id=a.message WHERE a.viewer=? AND m.destination=? AND m.deleted=0");
+            List<Object> args = new ArrayList<>(List.of(viewer, destination));
+            if (cursor != null) {
+                query.append(older ? " AND (m.created<? OR (m.created=? AND m.id<?))"
+                        : " AND (m.created>? OR (m.created=? AND m.id>?))");
+                args.add(cursor.created);
+                args.add(cursor.created);
+                args.add(cursor.id);
+            }
+            if (!search.isBlank()) {
+                query.append(" AND m.search_text LIKE ? ESCAPE '!'");
+                args.add("%" + searchable(search).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+            }
+            query.append(older ? " ORDER BY m.created DESC,m.id DESC LIMIT ?" : " ORDER BY m.created ASC,m.id ASC LIMIT ?");
+            args.add(limit);
+            List<Message> history = new ArrayList<>();
+            try (PreparedStatement sql = sql(query.toString(), args.toArray()); ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    history.add(message(rows));
+                }
+            }
+            return history;
+        });
+    }
+
+    CompletableFuture<List<DirectPeer>> directPeers(UUID viewer) {
+        return submit(() -> {
+            List<DirectPeer> peers = new ArrayList<>();
+            String query = "SELECT p.other, i.name FROM (SELECT CASE WHEN m.author=? THEN m.peer ELSE m.author END AS other,"
+                    + " MAX(m.created) AS latest FROM ec_message m JOIN ec_audience a ON a.message=m.id"
+                    + " WHERE a.viewer=? AND m.peer IS NOT NULL AND m.deleted=0 AND (m.author=? OR m.peer=?)"
+                    + " GROUP BY 1) p"
+                    + " JOIN ec_identity i ON i.player=p.other ORDER BY p.latest DESC LIMIT 72";
+            try (PreparedStatement sql = sql(query, viewer, viewer, viewer, viewer); ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    peers.add(new DirectPeer(uuid(rows.getString(1)), rows.getString(2)));
+                }
+            }
+            return List.copyOf(peers);
+        });
+    }
+
+    CompletableFuture<Message> visible(UUID viewer, UUID id, boolean moderator) {
+        return submit(() -> {
+            String origin = "SELECT " + MESSAGE_COLUMNS + " FROM ec_message m WHERE m.id=? AND m.deleted=0";
+            try (PreparedStatement sql = moderator ? sql(origin, id) : sql(origin
+                    + " AND EXISTS (SELECT 1 FROM ec_audience a WHERE a.message=m.id AND a.viewer=?)", id, viewer);
+                 ResultSet rows = sql.executeQuery()) {
+                return rows.next() ? message(rows) : null;
+            }
+        });
+    }
+
+    CompletableFuture<Card> card(UUID id) {
+        return submit(() -> {
+            try (PreparedStatement sql = sql("SELECT message,type,items,expires FROM ec_card WHERE id=? AND expires>?", id, System.currentTimeMillis());
+                 ResultSet rows = sql.executeQuery()) {
+                return rows.next() ? new Card(id, uuid(rows.getString(1)), rows.getString(2), rows.getBytes(3), rows.getLong(4)) : null;
+            }
+        });
+    }
+
+    CompletableFuture<Integer> edit(UUID id, String text, net.kyori.adventure.text.Component body) {
+        return submit(() -> update("UPDATE ec_message SET text=?,search_text=?,body=?,edited=? WHERE id=? AND deleted=0",
+                text, searchable(text), JSON.serialize(body), System.currentTimeMillis(), id));
+    }
+
+    CompletableFuture<Integer> delete(UUID id) {
+        return submit(() -> update("UPDATE ec_message SET deleted=1 WHERE id=? AND deleted=0", id));
+    }
+
+    CompletableFuture<Integer> pin(UUID id, boolean pinned) {
+        return submit(() -> update("UPDATE ec_message SET pinned=? WHERE id=? AND deleted=0", pinned ? 1 : 0, id));
+    }
+
+    CompletableFuture<Integer> react(UUID id, UUID player, String reaction) {
+        return submit(() -> transaction(() -> {
+            int removed = update("DELETE FROM ec_reaction WHERE message=? AND player=? AND reaction=?", id, player, reaction);
+            return removed != 0 ? 0 : update("INSERT INTO ec_reaction(message,player,reaction) SELECT id,?,? FROM ec_message WHERE id=? AND deleted=0", player, reaction, id);
+        }));
+    }
+
+    CompletableFuture<Map<UUID, String>> reactions(List<UUID> ids) {
+        return submit(() -> {
+            Map<UUID, String> result = new HashMap<>();
+            try (PreparedStatement sql = sql("SELECT reaction,COUNT(*) FROM ec_reaction WHERE message=? GROUP BY reaction ORDER BY COUNT(*) DESC,reaction LIMIT 12")) {
+                for (UUID id : ids) {
+                    sql.setString(1, id.toString());
+                    try (ResultSet rows = sql.executeQuery()) {
+                        List<String> reactions = new ArrayList<>();
+                        while (rows.next()) {
+                            reactions.add(rows.getString(1) + " ×" + rows.getInt(2));
+                        }
+                        result.put(id, String.join("  ", reactions));
+                    }
+                }
+            }
+            return result;
+        });
+    }
+
+    CompletableFuture<Integer> addPenalty(Penalty penalty) {
+        return submit(() -> update("INSERT INTO ec_penalty(id,player,kind,actor,reason,created,expires) VALUES(?,?,?,?,?,?,?)",
+                penalty.id(), penalty.player(), penalty.kind(), penalty.actor(), penalty.reason(), penalty.created(), penalty.expires()));
+    }
+
+    CompletableFuture<Integer> revokePenalty(UUID player, Restriction kind, String actor) {
+        return submit(() -> update("UPDATE ec_penalty SET revoked_by=?,revoked_at=? WHERE player=? AND kind=? AND revoked_at=0 AND (expires=0 OR expires>?)",
+                actor, System.currentTimeMillis(), player, kind, System.currentTimeMillis()));
+    }
+
+    CompletableFuture<List<Penalty>> penalties(UUID player) { return submit(() -> readPenalties(player, 50)); }
+
+    private List<Penalty> readPenalties(UUID player, int limit) throws SQLException {
+        String query = "SELECT id,kind,actor,reason,created,expires,revoked_by,revoked_at FROM ec_penalty WHERE player=?";
+        List<Penalty> values = new ArrayList<>();
+        try (PreparedStatement sql = limit == 0 ? sql(query + " AND revoked_at=0 AND (expires=0 OR expires>?)", player, System.currentTimeMillis())
+                : sql(query + " ORDER BY created DESC LIMIT ?", player, limit);
+             ResultSet rows = sql.executeQuery()) {
+            while (rows.next()) {
+                values.add(new Penalty(uuid(rows.getString(1)), player, Restriction.valueOf(rows.getString(2)),
+                        rows.getString(3), rows.getString(4), rows.getLong(5), rows.getLong(6), rows.getString(7), rows.getLong(8)));
+            }
+        }
+        return values;
+    }
+
+    CompletableFuture<Integer> report(Report report) {
+        return submit(() -> update("INSERT INTO ec_report(id,message,author,reason,created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                report.id(), report.message(), report.author(), report.reason(), report.created()));
+    }
+
+    CompletableFuture<List<Report>> reports() {
+        return submit(() -> {
+            List<Report> values = new ArrayList<>();
+            try (PreparedStatement sql = sql("SELECT id,message,author,reason,created,handled_by FROM ec_report WHERE handled_by IS NULL ORDER BY created ASC LIMIT 30");
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    values.add(new Report(uuid(rows.getString(1)), uuid(rows.getString(2)), uuid(rows.getString(3)),
+                            rows.getString(4), rows.getLong(5), rows.getString(6)));
+                }
+            }
+            return values;
+        });
+    }
+
+    CompletableFuture<Integer> handleReport(UUID id, String actor) {
+        return submit(() -> update("UPDATE ec_report SET handled_by=? WHERE id=? AND handled_by IS NULL", actor, id));
+    }
+
+    CompletableFuture<Integer> audit(String actor, String action, String context) {
+        return submit(() -> update("INSERT INTO ec_audit(created,actor,action,context) VALUES(?,?,?,?)",
+                System.currentTimeMillis(), actor, action, context));
+    }
+
+    CompletableFuture<Integer> call(CallHistoryEntry entry) {
+        return submit(() -> update("INSERT INTO ec_call(id,kind,organizer,participants,invitee,started,ended,outcome) VALUES(?,?,?,?,?,?,?,?)",
+                entry.id(), entry.kind(), entry.organizer(), String.join(",", entry.participants().stream().map(UUID::toString).sorted().toList()),
+                entry.invitee(), entry.startedAt().toEpochMilli(), entry.endedAt().toEpochMilli(), entry.outcome()));
+    }
+
+    CompletableFuture<Void> purge() { return submit(() -> { purgeNow(); return null; }); }
+
+    private void purgeNow() throws SQLException {
+        long now = System.currentTimeMillis();
+        update("DELETE FROM ec_card WHERE expires<=? OR message IN (SELECT id FROM ec_message WHERE created<?)", now, now - setup.cards);
+        update("DELETE FROM ec_message WHERE (peer IS NULL AND created<?) OR (peer IS NOT NULL AND created<?)", now - setup.messages, now - setup.direct);
+        update("DELETE FROM ec_audit WHERE created<?", now - setup.audit);
+        update("DELETE FROM ec_call WHERE ended<?", now - setup.audit);
+        update("DELETE FROM ec_report WHERE created<? AND handled_by IS NOT NULL", now - setup.audit);
+        update("DELETE FROM ec_penalty WHERE (revoked_at>0 AND revoked_at<?) OR (expires>0 AND expires<?)", now - setup.audit, now - setup.audit);
+    }
+
+    private static UUID uuid(String value) { return value == null ? null : UUID.fromString(value); }
+
+    private static Message message(ResultSet row) throws SQLException {
+        return new Message(uuid(row.getString(1)), row.getString(2), uuid(row.getString(3)), row.getString(4),
+                uuid(row.getString(5)), row.getString(6), Content.valueOf(row.getString(7)), row.getString(8),
+                JSON.deserialize(row.getString(9)), row.getLong(10), uuid(row.getString(11)), uuid(row.getString(12)),
+                row.getLong(13), row.getInt(14) != 0, row.getInt(15) != 0);
+    }
+
+    private int update(String query, Object... args) throws SQLException {
+        try (PreparedStatement sql = sql(query, args)) {
+            return sql.executeUpdate();
+        }
+    }
+
+    private PreparedStatement sql(String query, Object... args) throws SQLException {
+        if (connection == null) {
+            throw new SQLException("ExpertChat storage is closed");
+        }
+        PreparedStatement sql = connection.prepareStatement(query);
+        try {
+            for (int i = 0; i < args.length; i++) {
+                Object value = args[i];
+                if (value == null || value instanceof String || value instanceof UUID || value instanceof Enum<?>) {
+                    sql.setString(i + 1, value == null ? null : value.toString());
+                } else {
+                    sql.setObject(i + 1, value);
+                }
+            }
+            return sql;
+        } catch (SQLException failure) {
+            sql.close();
+            throw failure;
+        }
+    }
+
+    private <T> T transaction(Callable<T> action) throws Exception {
+        connection.setAutoCommit(false);
+        try {
+            T value = action.call();
+            connection.commit();
+            return value;
+        } catch (Exception failure) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollback) {
+                failure.addSuppressed(rollback);
+            }
+            throw failure;
+        } finally {
+            connection.setAutoCommit(true);
+        }
+    }
+
+    private <T> CompletableFuture<T> submit(Callable<T> work) {
+        CompletableFuture<T> future = new CompletableFuture<>();
+        try {
+            executor.execute(() -> {
+                try {
+                    future.complete(work.call());
+                } catch (Exception | LinkageError failure) {
+                    future.completeExceptionally(failure);
+                }
+            });
+        } catch (RejectedExecutionException failure) {
+            future.completeExceptionally(failure);
+        }
+        return future;
+    }
+
+    CompletableFuture<Void> closeAsync() {
+        if (!closing.compareAndSet(false, true)) {
+            return closed;
+        }
+        ready = false;
+        // Reserve the last operation even when the bounded user work queue is full.
+        executor.shutdown();
+        Thread drain = new Thread(() -> {
+            try {
+                while (!executor.awaitTermination(1, TimeUnit.SECONDS)) {
+                    // Pending transactions finish before the connection is closed.
+                }
+                if (connection != null) {
+                    connection.close();
+                }
+                closed.complete(null);
+            } catch (SQLException failure) {
+                logger.log(Level.WARNING, "Could not close ExpertChat storage", failure);
+                closed.completeExceptionally(failure);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                closed.completeExceptionally(interrupted);
+            }
+        }, "ExpertChat-SQL-close");
+        drain.setDaemon(true);
+        drain.start();
+        return closed;
+    }
+
+    @Override public void close() { closeAsync(); }
+}

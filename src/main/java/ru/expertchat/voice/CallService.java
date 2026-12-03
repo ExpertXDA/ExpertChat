@@ -1,0 +1,729 @@
+package ru.expertchat.voice;
+
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+import ru.expertchat.voice.CallHistoryEntry.Kind;
+import ru.expertchat.voice.CallHistoryEntry.Outcome;
+import ru.expertchat.voice.VoiceProvider.VoiceState;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.logging.Level;
+
+import static ru.expertchat.voice.CallMessages.*;
+
+/** Server-thread entry point for command and integration-driven call actions. */
+public final class CallService implements Listener, AutoCloseable {
+    private static final String USER_PERMISSION = "expertchat.call";
+
+    private final JavaPlugin plugin;
+    private final CallPolicy policy;
+    private final VoiceProvider voice;
+    private final BukkitTask ticker;
+    private final Map<UUID, ActiveCall> calls = new HashMap<>();
+    private final Map<UUID, ActiveCall> byMember = new HashMap<>();
+    private final Map<UUID, Invitation> byInvitee = new HashMap<>();
+    private final Map<UUID, Instant> lastInvite = new HashMap<>();
+    private final Map<UUID, Recovery> recoveries = new HashMap<>();
+    private final Set<UUID> retiredGroups = new HashSet<>();
+    private CallSettings settings = CallSettings.DEFAULT;
+    private boolean closed;
+
+    private CallService(JavaPlugin plugin, CallPolicy policy, VoiceProvider voice) {
+        this.plugin = plugin;
+        this.policy = policy;
+        this.voice = voice;
+        reload();
+        PluginCommand command = Objects.requireNonNull(plugin.getCommand("call"), "Declare the call command in plugin.yml");
+        CallCommand handler = new CallCommand(this);
+        command.setExecutor(handler);
+        command.setTabCompleter(handler);
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
+        ticker = plugin.getServer().getScheduler().runTaskTimer(plugin, this::recheck, 10L, 10L);
+    }
+
+    public static CallService install(JavaPlugin plugin, CallPolicy policy) {
+        var options = YamlConfiguration.loadConfiguration(new java.io.File(plugin.getDataFolder(), "calls.yml"));
+        String selection = options.getString("provider", "auto");
+        VoiceProvider provider = null;
+        if (!"simple-voice-chat".equalsIgnoreCase(selection) && !"disabled".equalsIgnoreCase(selection)) {
+            try {
+                provider = BridgeVoiceProvider.find(plugin);
+            } catch (LinkageError | RuntimeException error) {
+                plugin.getLogger().log(Level.FINE, "ExpertBridge Multimedia API unavailable", error);
+            }
+        }
+        if (provider == null && !"bridge".equalsIgnoreCase(selection) && !"disabled".equalsIgnoreCase(selection)
+                && plugin.getServer().getPluginManager().isPluginEnabled("voicechat")) {
+            try {
+                provider = SimpleVoiceProvider.register(plugin);
+            } catch (LinkageError | RuntimeException error) {
+                plugin.getLogger().log(Level.WARNING, "Simple Voice Chat integration could not load", error);
+            }
+        }
+        return new CallService(plugin, Objects.requireNonNull(policy, "policy"),
+                provider == null ? DisabledVoiceProvider.INSTANCE : provider);
+    }
+
+    public boolean reload() {
+        Path file = plugin.getDataFolder().toPath().resolve("calls.yml");
+        try {
+            if (Files.notExists(file)) {
+                plugin.saveResource("calls.yml", false);
+            }
+            YamlConfiguration yaml = new YamlConfiguration();
+            yaml.load(file.toFile());
+            double radius = yaml.getDouble("bridge-proximity-radius", 48);
+            if (!Double.isFinite(radius) || radius < 1 || radius > 256)
+                throw new IllegalArgumentException("bridge-proximity-radius must be between 1 and 256");
+            settings = CallSettings.read(yaml);
+            voice.video(yaml.getBoolean("bridge-video", true));
+            voice.proximity(yaml.getBoolean("bridge-proximity", false) ? radius : 0);
+            recheck();
+            return true;
+        } catch (IOException | InvalidConfigurationException | IllegalArgumentException error) {
+            plugin.getLogger().warning("Keeping current calls.yml settings: " + error.getMessage());
+            return false;
+        }
+    }
+
+    public boolean available() {
+        return !closed && settings.enabled() && voice.available();
+    }
+
+    void startPersonal(Player sender, Player target) {
+        if (!canStart(sender) || !canInvite(sender, target, false)) {
+            return;
+        }
+        invite(sender, target, null);
+    }
+
+    void startGroup(Player organizer) {
+        if (!canStart(organizer)) {
+            return;
+        }
+        ActiveCall call = open(organizer.getUniqueId(), Kind.GROUP);
+        if (call == null || !join(call, organizer)) {
+            if (call != null) {
+                finish(call, Outcome.FAILED);
+            }
+            CONNECT_FAILED.send(organizer);
+            return;
+        }
+        GROUP_STARTED.send(organizer);
+    }
+
+    void inviteToGroup(Player sender, Player target) {
+        ActiveCall call = organizedGroup(sender);
+        if (call == null || !eligible(sender, true) || !canInvite(sender, target, true)) {
+            return;
+        }
+        long reserved = byInvitee.values().stream().filter(invite -> call.id.equals(invite.callId)).count();
+        if (call.members.size() + reserved >= settings.maxParticipants()) {
+            GROUP_FULL.send(sender);
+            return;
+        }
+        invite(sender, target, call);
+    }
+
+    void accept(Player target, String token) {
+        Invitation invitation = invitation(target, token);
+        if (invitation == null) {
+            return;
+        }
+        Player inviter = online(invitation.inviter);
+        if (!eligible(target, true) || inviter == null || !eligible(inviter, false)
+                || !inviter.canSee(target) || !target.canSee(inviter) || !policy.accepts(target, inviter, invitation.group())) {
+            resolve(invitation, Outcome.CANCELLED, INVITATION_CANCELLED);
+            return;
+        }
+        byInvitee.remove(invitation.invitee, invitation);
+        policy.dismiss(target, invitation.id);
+        if (invitation.group()) {
+            ActiveCall call = calls.get(invitation.callId);
+            if (call == null || call.members.size() >= settings.maxParticipants() || !join(call, target)) {
+                record(invitation, Outcome.FAILED);
+                CONNECT_FAILED.send(target);
+                return;
+            }
+            broadcastForMember(call, JOINED, target.getUniqueId());
+            return;
+        }
+        ActiveCall call = open(invitation.inviter, Kind.PERSONAL);
+        if (call == null || !join(call, inviter) || !join(call, target)) {
+            if (call != null) {
+                finish(call, Outcome.FAILED);
+                if (!call.everJoined.contains(invitation.invitee)) {
+                    record(invitation, Outcome.FAILED);
+                }
+            } else {
+                record(invitation, Outcome.FAILED);
+            }
+            CONNECT_FAILED.send(inviter);
+            CONNECT_FAILED.send(target);
+            return;
+        }
+        broadcast(call, CALL_STARTED);
+    }
+
+    void decline(Player target, String token) {
+        Invitation invitation = invitation(target, token);
+        if (invitation != null) {
+            resolve(invitation, Outcome.DECLINED, INVITATION_DECLINED);
+        }
+    }
+
+    /** Entry point for a verified Bridge gesture. The same live invitation checks apply as for /call. */
+    public void handleAction(Player target, UUID invitation, boolean accept) {
+        if (closed || !target.hasPermission(USER_PERMISSION)) {
+            return;
+        }
+        if (accept) {
+            accept(target, invitation.toString());
+        } else {
+            decline(target, invitation.toString());
+        }
+    }
+
+    void cancel(Player sender, Player invitee) {
+        UUID actor = sender.getUniqueId();
+        Invitation result = invitee == null ? outgoingPersonal(actor) : byInvitee.get(invitee.getUniqueId());
+        if (result == null || !actor.equals(result.inviter)) {
+            NO_OUTGOING.send(sender);
+            return;
+        }
+        resolve(result, Outcome.CANCELLED, INVITATION_CANCELLED);
+    }
+
+    void leave(Player player) {
+        ActiveCall call = callOf(player);
+        if (call != null) {
+            removeMember(call, player.getUniqueId(), false, true, Outcome.COMPLETED, YOU_LEFT);
+        }
+    }
+
+    void end(Player player) {
+        ActiveCall call = callOf(player);
+        if (call == null) {
+            return;
+        }
+        if (call.kind == Kind.GROUP && !call.organizer.equals(player.getUniqueId())) {
+            NOT_ORGANIZER.send(player);
+            return;
+        }
+        finish(call, Outcome.COMPLETED);
+    }
+
+    void kick(Player sender, Player member) {
+        ActiveCall call = organizedGroup(sender);
+        if (call != null && eligible(sender, true) && isOtherMember(call, sender, member)) {
+            removeMember(call, member.getUniqueId(), false, true, Outcome.COMPLETED, REMOVED);
+        }
+    }
+
+    void transfer(Player sender, Player member) {
+        ActiveCall call = organizedGroup(sender);
+        if (call != null && eligible(sender, true) && isOtherMember(call, sender, member)) {
+            call.organizer = member.getUniqueId();
+            broadcastForMember(call, ORGANIZER, call.organizer);
+        }
+    }
+
+    void status(Player player) {
+        ActiveCall call = byMember.get(player.getUniqueId());
+        if (call == null) {
+            if (byInvitee.containsKey(player.getUniqueId()) || outgoingPersonal(player.getUniqueId()) != null) {
+                BUSY.send(player);
+            } else if (!available()) {
+                disabledMessage().send(player);
+            } else {
+                NO_CALL.send(player);
+            }
+            return;
+        }
+        String participants = String.join(", ", call.members.keySet().stream()
+                .map(member -> visibleName(player, member) + (member.equals(call.organizer) ? " ★" : ""))
+                .toList());
+        STATUS.send(player, Duration.between(call.started, Instant.now()).toSeconds(), participants);
+    }
+
+    void adminStatus(CommandSender sender) {
+        ADMIN_STATUS.send(sender, available(), calls.size(), byInvitee.size());
+    }
+
+    void adminEnd(CommandSender sender, Player member) {
+        ActiveCall call = member == null ? null : byMember.get(member.getUniqueId());
+        if (call == null) {
+            NO_CALL.send(sender);
+            return;
+        }
+        broadcast(call, ADMIN_ENDED);
+        finish(call, Outcome.CANCELLED);
+        ADMIN_ENDED.send(sender);
+    }
+
+    Player target(CommandSender sender, String name) {
+        Player match = plugin.getServer().getPlayerExact(name);
+        return match == null || (sender instanceof Player player && !player.canSee(match)) ? null : match;
+    }
+
+    List<String> visiblePlayers(CommandSender sender) {
+        return plugin.getServer().getOnlinePlayers().stream()
+                .filter(candidate -> !(sender instanceof Player player) || (!candidate.equals(player) && player.canSee(candidate)))
+                .map(Player::getName)
+                .toList();
+    }
+
+    private boolean canStart(Player who) {
+        if (!eligible(who, true)) {
+            return false;
+        }
+        UUID id = who.getUniqueId();
+        if (busy(id)) {
+            BUSY.send(who);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean busy(UUID player) {
+        return byMember.containsKey(player) || byInvitee.containsKey(player) || outgoingPersonal(player) != null;
+    }
+
+    private boolean canInvite(Player inviter, Player target, boolean group) {
+        if (target == null || inviter.equals(target) || !eligible(target, false) || !inviter.canSee(target)
+                || !target.canSee(inviter) || !policy.accepts(target, inviter, group)) {
+            TARGET_UNAVAILABLE.send(inviter);
+            return false;
+        }
+        if (busy(target.getUniqueId())) {
+            TARGET_BUSY.send(inviter);
+            return false;
+        }
+        Instant last = lastInvite.get(inviter.getUniqueId());
+        if (last != null && last.plusSeconds(settings.inviteCooldownSeconds()).isAfter(Instant.now())) {
+            COOLDOWN.send(inviter);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean eligible(Player player, boolean notify) {
+        CallMessages error = eligibilityError(player);
+        if (error == null) {
+            return true;
+        }
+        if (notify) {
+            error.send(player);
+        }
+        return false;
+    }
+
+    private CallMessages eligibilityError(Player player) {
+        if (!available()) {
+            return disabledMessage();
+        }
+        if (!player.hasPermission(USER_PERMISSION)) {
+            return NO_PERMISSION;
+        }
+        if (policy.muted(player, settings.fullMuteIncludesCalls())) {
+            return MUTED;
+        }
+        if (!voice.canJoin(player)) {
+            return NO_GROUP_PERMISSION;
+        }
+        UUID id = player.getUniqueId();
+        VoiceState state = voice.state(id);
+        if (!state.connected()) {
+            return NO_CONNECTION;
+        }
+        Recovery unfinished = recoveries.get(id);
+        return unfinished != null && unfinished.callGroup.equals(state.group()) ? BUSY : null;
+    }
+
+    private CallMessages disabledMessage() {
+        return settings.enabled() ? UNAVAILABLE : DISABLED;
+    }
+
+    private void invite(Player inviter, Player target, ActiveCall call) {
+        Instant sentAt = Instant.now();
+        UUID sender = inviter.getUniqueId();
+        UUID recipient = target.getUniqueId();
+        Kind kind = call == null ? Kind.PERSONAL : Kind.GROUP;
+        UUID callId = call == null ? null : call.id;
+        Invitation invitation = new Invitation(UUID.randomUUID(), sender, recipient, callId, kind, sentAt,
+                sentAt.plusSeconds(settings.inviteTimeoutSeconds()));
+        byInvitee.put(recipient, invitation);
+        lastInvite.put(sender, sentAt);
+        CallMessages header = call == null ? INCOMING_PERSONAL : INCOMING_GROUP;
+        CallMessages message = call == null ? PERSONAL_INVITATION : GROUP_INVITATION;
+        if (!policy.toast(target, invitation.id, header.localized(target), message.localized(target, inviter.getName()).strip(),
+                ACCEPT.localized(target), DECLINE.localized(target), settings.inviteTimeoutSeconds() * 1000)) {
+            message.invite(target, inviter.getName(), invitation.id);
+        }
+        INVITED.send(inviter, target.getName());
+    }
+
+    private Invitation outgoingPersonal(UUID caller) {
+        return byInvitee.values().stream()
+                .filter(invitation -> !invitation.group() && invitation.inviter.equals(caller))
+                .findFirst().orElse(null);
+    }
+
+    private Invitation invitation(Player target, String token) {
+        Invitation invitation = byInvitee.get(target.getUniqueId());
+        if (invitation == null || (token != null && !invitation.id.toString().equals(token))) {
+            NO_INVITATION.send(target);
+            return null;
+        }
+        if (!Instant.now().isBefore(invitation.expires)) {
+            resolve(invitation, Outcome.MISSED, INVITATION_EXPIRED);
+            return null;
+        }
+        return invitation;
+    }
+
+    private void resolve(Invitation invitation, Outcome outcome, CallMessages message) {
+        if (!byInvitee.remove(invitation.invitee, invitation)) {
+            return;
+        }
+        record(invitation, outcome);
+        notify(invitation.inviter, message);
+        Player target = online(invitation.invitee);
+        if (target != null) {
+            policy.dismiss(target, invitation.id);
+            if (outcome == Outcome.MISSED) {
+                MISSED.send(target, visibleName(target, invitation.inviter));
+            } else {
+                message.send(target);
+            }
+        }
+    }
+
+    private ActiveCall open(UUID organizer, Kind kind) {
+        try {
+            UUID group = voice.openGroup();
+            if (group == null) {
+                return null;
+            }
+            ActiveCall call = new ActiveCall(organizer, kind, group);
+            calls.put(call.id, call);
+            return call;
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.WARNING, "Could not open a voice group", error);
+            return null;
+        }
+    }
+
+    private boolean join(ActiveCall call, Player player) {
+        UUID id = player.getUniqueId();
+        if (byMember.containsKey(id)) {
+            return false;
+        }
+        VoiceState before = voice.state(id);
+        if (!before.connected()) {
+            return false;
+        }
+        try {
+            if (!voice.join(id, call.group)) {
+                return false;
+            }
+            recoveries.remove(id);
+            call.members.put(id, new Membership(before.group()));
+            call.everJoined.add(id);
+            byMember.put(id, call);
+            return true;
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.WARNING, "Could not join a voice group", error);
+            restoreGroup(id, call.group, before.group(), false);
+            return false;
+        }
+    }
+
+    private ActiveCall callOf(Player who) {
+        ActiveCall call = byMember.get(who.getUniqueId());
+        if (call == null) {
+            NO_CALL.send(who);
+        }
+        return call;
+    }
+
+    private ActiveCall organizedGroup(Player who) {
+        ActiveCall call = byMember.get(who.getUniqueId());
+        if (call == null || call.kind != Kind.GROUP) {
+            GROUP_REQUIRED.send(who);
+            return null;
+        }
+        if (!call.organizer.equals(who.getUniqueId())) {
+            NOT_ORGANIZER.send(who);
+            return null;
+        }
+        return call;
+    }
+
+    private boolean isOtherMember(ActiveCall call, Player sender, Player member) {
+        if (member == null || sender.equals(member) || !call.members.containsKey(member.getUniqueId())) {
+            NOT_MEMBER.send(sender);
+            return false;
+        }
+        return true;
+    }
+
+    private void removeMember(ActiveCall call, UUID id, boolean reconnect, boolean restore, Outcome outcome, CallMessages message) {
+        Membership member = call.members.remove(id);
+        if (member == null) {
+            return;
+        }
+        byMember.remove(id, call);
+        if (restore) {
+            restoreGroup(id, call.group, member.previousGroup, reconnect);
+        } else {
+            voice.revoke(id, call.group);
+        }
+        if (message != null) {
+            notify(id, message);
+        }
+        if (call.kind == Kind.PERSONAL || call.members.isEmpty()) {
+            finish(call, outcome);
+            return;
+        }
+        for (Invitation invitation : List.copyOf(byInvitee.values())) {
+            if (call.id.equals(invitation.callId) && id.equals(invitation.inviter)) {
+                resolve(invitation, Outcome.CANCELLED, INVITATION_CANCELLED);
+            }
+        }
+        broadcastForMember(call, LEFT, id);
+        if (call.organizer.equals(id)) {
+            call.organizer = call.members.keySet().iterator().next();
+            broadcastForMember(call, ORGANIZER, call.organizer);
+        }
+    }
+
+    private void finish(ActiveCall call, Outcome outcome) {
+        if (!calls.remove(call.id, call)) {
+            return;
+        }
+        for (Map.Entry<UUID, Membership> entry : call.members.entrySet()) {
+            UUID id = entry.getKey();
+            byMember.remove(id, call);
+            restoreGroup(id, call.group, entry.getValue().previousGroup, !voice.state(id).connected());
+            notify(id, ENDED);
+        }
+        call.members.clear();
+        for (Invitation invitation : List.copyOf(byInvitee.values())) {
+            if (call.id.equals(invitation.callId)) {
+                resolve(invitation, Outcome.CANCELLED, INVITATION_CANCELLED);
+            }
+        }
+        if (!voice.closeGroup(call.group)) {
+            retiredGroups.add(call.group);
+        }
+        if (!call.everJoined.isEmpty() || call.kind == Kind.GROUP) {
+            policy.record(new CallHistoryEntry(call.id, call.kind, call.originalOrganizer, call.everJoined,
+                    null, call.started, Instant.now(), outcome));
+        }
+    }
+
+    private void record(Invitation invitation, Outcome outcome) {
+        policy.record(new CallHistoryEntry(invitation.id, invitation.kind, invitation.inviter, Set.of(),
+                invitation.invitee, invitation.sent, Instant.now(), outcome));
+    }
+
+    private void restoreGroup(UUID playerId, UUID callGroup, UUID previousGroup, boolean reconnect) {
+        Player player = online(playerId);
+        boolean canRestore = player != null && voice.canJoin(player);
+        boolean restored = tryRestore(playerId, callGroup, previousGroup, canRestore, false);
+        if ((!restored || (reconnect && previousGroup != null)) && settings.reconnectSeconds() > 0) {
+            recoveries.put(playerId, new Recovery(callGroup, previousGroup, reconnect,
+                    Instant.now().plusSeconds(settings.reconnectSeconds())));
+        }
+    }
+
+    private boolean tryRestore(UUID player, UUID callGroup, UUID previous, boolean allowed, boolean reconnect) {
+        try {
+            return voice.restore(player, callGroup, previous, allowed, reconnect);
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.WARNING, "Could not restore a previous voice group", error);
+            return false;
+        }
+    }
+
+    public void recheck() {
+        if (closed) {
+            return;
+        }
+        voice.tick(player -> !policy.muted(player, settings.fullMuteIncludesCalls()));
+        if (calls.isEmpty() && byInvitee.isEmpty() && recoveries.isEmpty() && retiredGroups.isEmpty() && lastInvite.isEmpty()) {
+            return;
+        }
+        Instant now = Instant.now();
+        if (!available()) {
+            terminateAll(Outcome.CANCELLED);
+        } else {
+            for (Invitation invitation : List.copyOf(byInvitee.values())) {
+                Player inviter = online(invitation.inviter);
+                Player target = online(invitation.invitee);
+                if (!now.isBefore(invitation.expires)) {
+                    resolve(invitation, Outcome.MISSED, INVITATION_EXPIRED);
+                } else if (inviter == null || target == null || !eligible(inviter, false) || !eligible(target, false)
+                        || !inviter.canSee(target) || !target.canSee(inviter)
+                        || !policy.accepts(target, inviter, invitation.group())) {
+                    resolve(invitation, Outcome.CANCELLED, INVITATION_CANCELLED);
+                }
+            }
+            for (Map.Entry<UUID, ActiveCall> entry : new ArrayList<>(byMember.entrySet())) {
+                checkMember(entry.getKey(), entry.getValue());
+            }
+        }
+        recoveries.entrySet().removeIf(entry -> {
+            Recovery recovery = entry.getValue();
+            if (!now.isBefore(recovery.expires)) {
+                return true;
+            }
+            Player player = online(entry.getKey());
+            return player != null && voice.state(entry.getKey()).connected()
+                    && tryRestore(entry.getKey(), recovery.callGroup, recovery.previousGroup,
+                    voice.canJoin(player), recovery.reconnect);
+        });
+        retiredGroups.removeIf(voice::closeGroup);
+        lastInvite.values().removeIf(when -> !now.isBefore(when.plusSeconds(settings.inviteCooldownSeconds())));
+    }
+
+    private void checkMember(UUID id, ActiveCall call) {
+        if (!call.members.containsKey(id)) {
+            return;
+        }
+        Player player = online(id);
+        VoiceState state = voice.state(id);
+        if (player == null || !state.connected()) {
+            removeMember(call, id, true, true, Outcome.DISCONNECTED, null);
+        } else if (!call.group.equals(state.group())) {
+            removeMember(call, id, false, false, Outcome.COMPLETED, YOU_LEFT);
+        } else {
+            CallMessages reason = eligibilityError(player);
+            if (reason != null) {
+                removeMember(call, id, false, true, Outcome.CANCELLED, reason);
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onQuit(PlayerQuitEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        ActiveCall call = byMember.get(id);
+        if (call != null) {
+            removeMember(call, id, true, true, Outcome.DISCONNECTED, null);
+        }
+        for (Invitation invitation : List.copyOf(byInvitee.values())) {
+            if (id.equals(invitation.inviter) || id.equals(invitation.invitee)) {
+                resolve(invitation, Outcome.DISCONNECTED, INVITATION_CANCELLED);
+            }
+        }
+        lastInvite.remove(id);
+    }
+
+    private void terminateAll(Outcome outcome) {
+        for (ActiveCall call : List.copyOf(calls.values())) {
+            finish(call, outcome);
+        }
+        for (Invitation invitation : List.copyOf(byInvitee.values())) {
+            resolve(invitation, outcome, INVITATION_CANCELLED);
+        }
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        ticker.cancel();
+        terminateAll(Outcome.CANCELLED);
+        retiredGroups.removeIf(voice::closeGroup);
+        if (!retiredGroups.isEmpty()) {
+            plugin.getLogger().warning("The voice provider refused to remove " + retiredGroups.size() + " expert call group(s).");
+        }
+        voice.close();
+        recoveries.clear();
+    }
+
+    private Player online(UUID id) {
+        return plugin.getServer().getPlayer(id);
+    }
+
+    private void notify(UUID target, CallMessages message) {
+        Player player = online(target);
+        if (player != null) {
+            message.send(player);
+        }
+    }
+
+    private void broadcast(ActiveCall call, CallMessages message) {
+        call.members.keySet().forEach(member -> notify(member, message));
+    }
+
+    private void broadcastForMember(ActiveCall call, CallMessages message, UUID subject) {
+        for (UUID id : call.members.keySet()) {
+            Player recipient = online(id);
+            if (recipient != null) {
+                message.send(recipient, visibleName(recipient, subject));
+            }
+        }
+    }
+
+    private String visibleName(Player viewer, UUID subject) {
+        Player player = online(subject);
+        return player != null && viewer.canSee(player) ? player.getName() : UNKNOWN_MEMBER.localized(viewer);
+    }
+
+    private static final class ActiveCall {
+        final UUID id = UUID.randomUUID();
+        final Kind kind;
+        final UUID group;
+        final UUID originalOrganizer;
+        final Instant started = Instant.now();
+        final Map<UUID, Membership> members = new LinkedHashMap<>();
+        final Set<UUID> everJoined = new HashSet<>();
+        UUID organizer;
+
+        ActiveCall(UUID organizer, Kind kind, UUID group) {
+            this.originalOrganizer = organizer;
+            this.organizer = organizer;
+            this.kind = kind;
+            this.group = group;
+        }
+    }
+
+    private record Invitation(UUID id, UUID inviter, UUID invitee, UUID callId, Kind kind, Instant sent, Instant expires) {
+        boolean group() {
+            return kind == Kind.GROUP;
+        }
+    }
+
+    private record Membership(UUID previousGroup) {
+    }
+
+    private record Recovery(UUID callGroup, UUID previousGroup, boolean reconnect, Instant expires) {
+    }
+}

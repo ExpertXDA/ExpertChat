@@ -1,0 +1,346 @@
+package ru.expertchat.media;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.logging.Logger;
+
+final class MediaStore {
+    private final Path directory;
+    private final MediaSettings settings;
+    private final Logger logger;
+    private final Map<UUID, Entry> entries = new HashMap<>();
+    private final Map<UUID, Slot> transfers = new HashMap<>();
+    private final Map<UUID, Long> owners = new HashMap<>();
+    private long bytes;
+
+    MediaStore(Path directory, MediaSettings settings, Logger logger) {
+        this.directory = directory;
+        this.settings = settings;
+        this.logger = logger;
+    }
+
+    synchronized void open() throws IOException {
+        Files.createDirectories(directory);
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.properties")) {
+            for (Path file : files) {
+                UUID id = fileId(file, ".properties");
+                if (id == null || !regular(file)) continue;
+                try {
+                    Entry entry = load(file, id);
+                    if (!entry.usable(Instant.now()) && entry.catalogKey() == null) {
+                        deleteFiles(id);
+                    } else {
+                        entries.put(id, entry);
+                        account(entry.owner(), entry.attachment().size());
+                    }
+                } catch (IllegalArgumentException ex) {
+                    logger.warning("Unreadable media metadata for " + id + ": " + ex.getMessage());
+                    deleteFiles(id);
+                }
+            }
+        }
+        clearOrphanFiles("*.upload", ".upload", true);
+        clearOrphanFiles("*.record", ".record", true);
+        clearOrphanFiles("*.blob", ".blob", false);
+    }
+
+    private void clearOrphanFiles(String pattern, String suffix, boolean all) throws IOException {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, pattern)) {
+            for (Path file : files) {
+                UUID id = fileId(file, suffix);
+                if (id != null && (all || !entries.containsKey(id))) Files.deleteIfExists(file);
+            }
+        }
+    }
+
+    synchronized Optional<Slot> begin(UUID id, UUID owner, long length) {
+        if (entries.size() + transfers.size() >= settings.maxAttachments() || entries.containsKey(id)
+                || transfers.containsKey(id) || length > settings.storageBytes() - bytes
+                || length > settings.playerBytes() - owners.getOrDefault(owner, 0L)) {
+            return Optional.empty();
+        }
+        Slot slot = new Slot(id, owner, length, directory.resolve(id + ".upload"));
+        transfers.put(id, slot);
+        account(owner, length);
+        return Optional.of(slot);
+    }
+
+    synchronized void complete(Slot slot, MediaAttachment attachment, String stickerSource) throws IOException {
+        complete(slot, attachment, stickerSource, null);
+    }
+
+    synchronized void complete(Slot slot, MediaAttachment attachment, String stickerSource, MediaService.UiScope uiScope) throws IOException {
+        if (transfers.get(slot.id()) != slot || !slot.id().equals(attachment.id()) || slot.length() != attachment.size()) {
+            throw new IOException("Upload was cancelled");
+        }
+        Entry entry = new Entry(slot.owner(), attachment, null, false, stickerSource, null, uiScope);
+        move(slot.path(), path(slot.id()));
+        try {
+            save(entry);
+        } catch (IOException ex) {
+            Files.deleteIfExists(path(slot.id()));
+            throw ex;
+        }
+        transfers.remove(slot.id());
+        entries.put(slot.id(), entry);
+    }
+
+    synchronized void fail(Slot slot) throws IOException {
+        if (transfers.remove(slot.id(), slot)) {
+            account(slot.owner(), -slot.length());
+            Files.deleteIfExists(slot.path());
+        }
+    }
+
+    synchronized Optional<Entry> pending(UUID player, UUID mediaId) {
+        Entry entry = entries.get(mediaId);
+        return entry != null && entry.owner().equals(player) && entry.messageId() == null && entry.catalogKey() == null
+                && entry.usable(Instant.now()) ? Optional.of(entry) : Optional.empty();
+    }
+
+    synchronized Optional<MediaAttachment> reserve(UUID player, UUID mediaId, UUID messageId) throws IOException {
+        Entry entry = pending(player, mediaId).orElse(null);
+        if (entry == null) return Optional.empty();
+        update(new Entry(entry.owner(), entry.attachment(), messageId, false, entry.stickerSource(), null, entry.uiScope()));
+        return Optional.of(entry.attachment());
+    }
+
+    synchronized boolean activate(UUID mediaId, UUID messageId) throws IOException {
+        Entry entry = entries.get(mediaId);
+        Instant now = Instant.now();
+        if (entry == null || !messageId.equals(entry.messageId()) || !entry.usable(now)) return false;
+        if (entry.active()) return true;
+        update(new Entry(entry.owner(), expires(entry.attachment(), now.plus(settings.retention().get(entry.attachment().kind()))),
+                messageId, true, entry.stickerSource(), null, entry.uiScope()));
+        return true;
+    }
+
+    synchronized void release(UUID mediaId, UUID messageId) throws IOException {
+        Entry entry = entries.get(mediaId);
+        if (entry != null && !entry.active() && messageId.equals(entry.messageId())) {
+            update(new Entry(entry.owner(), entry.attachment(), null, false, entry.stickerSource(), null, entry.uiScope()));
+        }
+    }
+
+    synchronized boolean cancel(UUID player, UUID mediaId) throws IOException {
+        if (pending(player, mediaId).isEmpty()) return false;
+        remove(mediaId);
+        return true;
+    }
+
+    synchronized Optional<Entry> active(UUID id) {
+        Entry entry = entries.get(id);
+        return entry != null && entry.active() && entry.usable(Instant.now()) ? Optional.of(entry) : Optional.empty();
+    }
+
+    synchronized Optional<Entry> catalog(UUID id, String key) {
+        Entry entry = entries.get(id);
+        return entry != null && key.equals(entry.catalogKey()) ? Optional.of(entry) : Optional.empty();
+    }
+
+    synchronized List<MediaAttachment> pinPack(UUID owner, Map<String, UUID> ids) throws IOException {
+        List<Entry> pending = new ArrayList<>();
+        for (UUID id : ids.values()) {
+            Entry entry = pending(owner, id).orElse(null);
+            if (entry == null || entry.stickerSource() != null || entry.uiScope() != null || entry.attachment().kind() != MediaKind.STICKER) {
+                throw new IOException("Each sticker must be a pending upload owned by the pack creator");
+            }
+            pending.add(entry);
+        }
+        List<Entry> updated = new ArrayList<>();
+        int i = 0;
+        try {
+            for (String key : ids.keySet()) {
+                Entry entry = pending.get(i++);
+                update(new Entry(owner, entry.attachment(), null, false, null, key, null));
+                updated.add(entry);
+            }
+        } catch (IOException ex) {
+            for (Entry entry : updated) {
+                try {
+                    update(entry);
+                } catch (IOException rollback) {
+                    ex.addSuppressed(rollback);
+                }
+            }
+            throw ex;
+        }
+        return pending.stream().map(Entry::attachment).toList();
+    }
+
+    synchronized void unpinPack(Map<String, UUID> ids) throws IOException {
+        IOException error = null;
+        for (var entry : ids.entrySet()) {
+            Entry pinned = catalog(entry.getValue(), entry.getKey()).orElse(null);
+            if (pinned == null) continue;
+            try {
+                update(new Entry(pinned.owner(), pinned.attachment(), null, false, null, null, null));
+            } catch (IOException ex) {
+                if (error == null) error = ex;
+                else error.addSuppressed(ex);
+            }
+        }
+        if (error != null) throw error;
+    }
+
+    synchronized void removeMessage(UUID messageId) throws IOException {
+        List<UUID> removed = entries.values().stream().filter(entry -> messageId.equals(entry.messageId()))
+                .map(entry -> entry.attachment().id()).toList();
+        for (UUID id : removed) remove(id);
+    }
+
+    synchronized void expire(Instant now, Predicate<String> catalogExists) throws IOException {
+        List<UUID> removed = entries.values().stream().filter(entry -> entry.catalogKey() == null
+                        ? !entry.usable(now) : !catalogExists.test(entry.catalogKey()))
+                .map(entry -> entry.attachment().id()).toList();
+        for (UUID id : removed) remove(id);
+    }
+
+    Path path(UUID id) {
+        return directory.resolve(id + ".blob");
+    }
+
+    private void remove(UUID id) throws IOException {
+        Files.deleteIfExists(directory.resolve(id + ".properties"));
+        Entry entry = entries.remove(id);
+        if (entry != null) account(entry.owner(), -entry.attachment().size());
+        Files.deleteIfExists(path(id));
+    }
+
+    private void deleteFiles(UUID id) throws IOException {
+        Files.deleteIfExists(directory.resolve(id + ".properties"));
+        Files.deleteIfExists(path(id));
+    }
+
+    private void update(Entry entry) throws IOException {
+        save(entry);
+        entries.put(entry.attachment().id(), entry);
+    }
+
+    private void account(UUID owner, long length) {
+        bytes += length;
+        long balance = owners.getOrDefault(owner, 0L) + length;
+        if (balance == 0) owners.remove(owner);
+        else owners.put(owner, balance);
+    }
+
+    private Entry load(Path file, UUID id) throws IOException {
+        Properties record = new Properties();
+        try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            record.load(input);
+        }
+        UUID owner = UUID.fromString(record.getProperty("owner", ""));
+        MediaKind kind = MediaKind.valueOf(record.getProperty("kind", ""));
+        String mimeType = record.getProperty("mime", "");
+        if (!validMime(mimeType)) throw new IllegalArgumentException("Unknown MIME type");
+        long length = Long.parseLong(record.getProperty("size", "0"));
+        if (length <= 0 || !regular(path(id)) || length != Files.size(path(id))) throw new IllegalArgumentException("Missing media file");
+        String sha256 = record.getProperty("sha256", "");
+        if (!sha256.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid media hash");
+        MediaAttachment attachment = new MediaAttachment(id, kind, mimeType, length,
+                Integer.parseInt(record.getProperty("width", "0")), Integer.parseInt(record.getProperty("height", "0")),
+                Integer.parseInt(record.getProperty("frames", "0")), Long.parseLong(record.getProperty("duration", "0")),
+                sha256, Instant.ofEpochMilli(Long.parseLong(record.getProperty("expires", "0"))));
+        String message = record.getProperty("message");
+        String uiSession = record.getProperty("ui-session");
+        MediaService.UiScope uiScope = uiSession == null ? null
+                : new MediaService.UiScope(UUID.fromString(uiSession), record.getProperty("ui-scope", ""));
+        return new Entry(owner, attachment, message == null ? null : UUID.fromString(message),
+                Boolean.parseBoolean(record.getProperty("active")) && message != null,
+                record.getProperty("sticker"), record.getProperty("catalog"), uiScope);
+    }
+
+    private void save(Entry entry) throws IOException {
+        MediaAttachment attachment = entry.attachment();
+        Properties record = new Properties();
+        record.setProperty("owner", entry.owner().toString());
+        record.setProperty("kind", attachment.kind().name());
+        record.setProperty("mime", attachment.mimeType());
+        record.setProperty("size", Long.toString(attachment.size()));
+        record.setProperty("width", Integer.toString(attachment.width()));
+        record.setProperty("height", Integer.toString(attachment.height()));
+        record.setProperty("frames", Integer.toString(attachment.frames()));
+        record.setProperty("duration", Long.toString(attachment.durationMillis()));
+        record.setProperty("sha256", attachment.sha256());
+        record.setProperty("expires", Long.toString(attachment.expiresAt().toEpochMilli()));
+        record.setProperty("active", Boolean.toString(entry.active()));
+        if (entry.messageId() != null) record.setProperty("message", entry.messageId().toString());
+        if (entry.stickerSource() != null) record.setProperty("sticker", entry.stickerSource());
+        if (entry.catalogKey() != null) record.setProperty("catalog", entry.catalogKey());
+        if (entry.uiScope() != null) {
+            record.setProperty("ui-session", entry.uiScope().session().toString());
+            record.setProperty("ui-scope", entry.uiScope().scope());
+        }
+
+        Path temporary = directory.resolve(attachment.id() + ".record");
+        try {
+            try (OutputStream output = Files.newOutputStream(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                record.store(output, null);
+            }
+            move(temporary, directory.resolve(attachment.id() + ".properties"));
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    static void move(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    static boolean regular(Path path) {
+        return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static UUID fileId(Path path, String suffix) {
+        String name = path.getFileName().toString();
+        if (!name.endsWith(suffix)) return null;
+        try {
+            UUID id = UUID.fromString(name.substring(0, name.length() - suffix.length()));
+            return (id + suffix).equals(name) ? id : null;
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
+    private static boolean validMime(String mime) {
+        return switch (mime) {
+            case "image/png", "image/jpeg", "image/webp", "image/gif", "audio/ogg" -> true;
+            default -> false;
+        };
+    }
+
+    static MediaAttachment expires(MediaAttachment original, Instant expiresAt) {
+        return new MediaAttachment(original.id(), original.kind(), original.mimeType(), original.size(), original.width(),
+                original.height(), original.frames(), original.durationMillis(), original.sha256(), expiresAt);
+    }
+
+    record Slot(UUID id, UUID owner, long length, Path path) { }
+
+    record Entry(UUID owner, MediaAttachment attachment, UUID messageId, boolean active, String stickerSource,
+                 String catalogKey, MediaService.UiScope uiScope) {
+        boolean usable(Instant now) {
+            return attachment.expiresAt().isAfter(now);
+        }
+    }
+}

@@ -1,0 +1,15 @@
+id: expert
+name: 'Expert Expressions'
+author: 'ExpertChat'
+category: 'Реакции'
+version: '1.0.0'
+# При необходимости укажи отдельное право. Пустое значение открывает набор всем.
+permission: ''
+cover: sparkle
+stickers:
+  sparkle:
+    name: 'Искра'
+    file: 'sparkle.png'
+  pulse:
+    name: 'Пульс'
+    file: 'pulse.gif'

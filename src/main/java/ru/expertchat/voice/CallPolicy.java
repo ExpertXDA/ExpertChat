@@ -1,0 +1,20 @@
+package ru.expertchat.voice;
+
+import org.bukkit.entity.Player;
+
+import java.util.UUID;
+
+public interface CallPolicy {
+    boolean muted(Player player, boolean includeFullMute);
+
+    boolean accepts(Player target, Player inviter, boolean group);
+
+    void record(CallHistoryEntry entry);
+
+    default boolean toast(Player target, UUID invitation, String title, String body,
+                          String acceptLabel, String declineLabel, int ttlMillis) {
+        return false;
+    }
+
+    default void dismiss(Player target, UUID invitation) {}
+}

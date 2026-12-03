@@ -1,0 +1,14 @@
+# Changing driver or connection parameters requires a plugin/server restart.
+driver: sqlite
+sqlite-file: expertchat.sqlite
+postgresql:
+  url: 'jdbc:postgresql://localhost:5432/expertchat'
+  user: expertchat
+  password: ''
+# Pending SQL operations, including history, before requests begin failing fast.
+queue-capacity: 2048
+retention-days:
+  messages: 90
+  private: 90
+  cards: 7
+  audit: 180

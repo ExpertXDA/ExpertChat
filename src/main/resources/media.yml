@@ -1,0 +1,42 @@
+# Защищённая HTTP-доставка вложений. Для запуска HTTP требуется HTTPS reverse proxy.
+# Настройки файла применяются после перезапуска плагина или сервера.
+enabled: false
+
+http:
+  # Loopback-адрес, доступный reverse proxy на этой же машине.
+  bind: '127.0.0.1'
+  port: 8789
+  # Внешний HTTPS origin без пути. Клиент отправляет Authorization заголовок сам.
+  public-base: 'https://media.example.org'
+  workers: 3
+  grant-seconds: 30
+  timeout-seconds: 15
+
+limits:
+  # Байты. Квота включает незавершённые загрузки и содержимое пользовательских паков.
+  file-bytes: 8388608
+  storage-bytes: 2147483648
+  player-bytes: 67108864
+  attachments: 20000
+  # Размер изображения в пикселях. animation-pixels = ширина × высота × число кадров.
+  width: 2048
+  height: 2048
+  frames: 150
+  animation-pixels: 48000000
+  audio-seconds: 120
+  # Общий лимит выдачи HTTP-доступов и подготовки стикеров одним игроком.
+  requests-per-minute: 40
+  tickets: 2048
+  # Неотправленное игроком вложение удаляется через это число минут.
+  pending-minutes: 15
+
+retention-days:
+  image: 30
+  gif: 30
+  voice: 14
+  sticker: 30
+
+stickers:
+  allow-user-packs: false
+  max-packs: 256
+  max-per-pack: 32

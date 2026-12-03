@@ -1,0 +1,27 @@
+# Calls work with ExpertBridge multimedia or the standalone Simple Voice Chat integration.
+enabled: true
+
+# Select on startup: auto, bridge, simple-voice-chat, disabled.
+provider: auto
+
+# Video is offered to compatible call participants. Screen sharing still requires client action.
+bridge-video: true
+
+# Independent proximity module. In a private call a player leaves proximity until the call ends.
+bridge-proximity: false
+bridge-proximity-radius: 48
+
+# Maximum time to act on an incoming invitation, in seconds (5–120).
+invite-timeout-seconds: 30
+
+# Current participants and outstanding group invitations share this limit (2–32).
+max-group-participants: 8
+
+# Minimum interval between invitations by the same player, in seconds (0–60).
+invite-cooldown-seconds: 2
+
+# Time to try restoring a previous voice group after disconnect, in seconds (0–300).
+restore-on-reconnect-seconds: 120
+
+# Apply MUTE to calls as well as dedicated CALL_MUTE restrictions.
+full-mute-includes-calls: true

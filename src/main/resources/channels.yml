@@ -1,0 +1,54 @@
+# In PREFIX mode the global symbol is per-message. Escape it with a backslash.
+default-channel: local
+global-channel: global
+channels:
+  local:
+    enabled: true
+    name: Локальный
+    symbol: ''
+    scope: RADIUS
+    radius: 100 # Blocks, same world
+    world-radius:
+      world_nether: 50
+    format: local
+    cooldown: 0 # Seconds per sender
+    slowmode: 0 # Seconds per sender even when regular cooldown is shorter
+    notifications: false
+    permissions:
+      send: expertchat.channel.local.send
+      read: expertchat.channel.local.read
+      history: expertchat.channel.local.history
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+  global:
+    enabled: true
+    name: Глобальный
+    symbol: '!'
+    scope: SERVER
+    format: global
+    cooldown: 1
+    permissions:
+      send: expertchat.channel.global.send
+      read: expertchat.channel.global.read
+      history: expertchat.channel.global.history
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+  trade:
+    enabled: true
+    name: Торговля
+    scope: SERVER
+    format: trade
+    cooldown: 5
+    permissions:
+      send: expertchat.channel.trade.send
+      read: expertchat.channel.trade.read
+      history: expertchat.channel.trade.history
+    attachments: [IMAGE, CARD]
+  staff:
+    enabled: true
+    name: Администрация
+    scope: PERMISSION
+    format: staff
+    permissions:
+      send: expertchat.channel.staff.send
+      read: expertchat.channel.staff.read
+      history: expertchat.channel.staff.history
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]

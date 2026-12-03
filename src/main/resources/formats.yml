@@ -1,0 +1,15 @@
+# MiniMessage or legacy & codes. {message}, {prefix}, {player}, {suffix},
+# {sender}, {receiver} and {channel} are inserted as components.
+formats:
+  local: '<green>[Л]</green> {prefix}{player}{suffix}<gray>: </gray>{message}'
+  global: '<aqua>[Г]</aqua> {prefix}{player}{suffix}<gray>: </gray>{message}'
+  trade: '<gold>[Торговля]</gold> {prefix}{player}{suffix}<gray>: </gray>{message}'
+  staff: '<red>[Администрация]</red> {prefix}{player}{suffix}<gray>: </gray>{message}'
+  private: '<light_purple>[ЛС]</light_purple> {sender} → {receiver}<gray>: </gray>{message}'
+  system: '<gold>[Сервер]</gold> {message}'
+nickname:
+  hover: '<gray>Личное сообщение игроку {name}</gray>'
+  # Only MiniMessage configuration and this command template are trusted.
+  suggest-command: '/msg {name} '
+# An optional list with permission, player (name or UUID), channel, priority, message.
+overrides: []

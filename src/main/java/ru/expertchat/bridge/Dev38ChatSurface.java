@@ -1,0 +1,418 @@
+package ru.expertchat.bridge;
+
+import dev.expertbridge.api.ActionId;
+import dev.expertbridge.api.ChatSurface;
+import dev.expertbridge.api.ClientNotices;
+import dev.expertbridge.api.ClientState;
+import dev.expertbridge.api.ExpertBridgeApi;
+import dev.expertbridge.api.MediaView;
+import dev.expertbridge.api.Subscription;
+import dev.expertbridge.api.UiDocument;
+import dev.expertbridge.api.UiNodes;
+import dev.expertbridge.api.Uis;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.logging.Level;
+
+/** Server-thread presentation for schema 33. The caller owns message delivery and domain policy. */
+public final class Dev38ChatSurface implements AutoCloseable {
+    static final String NAMESPACE = "expertchatui";
+    private static final ActionId TEMPLATE = action("composer");
+    private static final ActionId LIFECYCLE = action("composer_lifecycle");
+    private static final ActionId TOGGLE = action("composer_toggle");
+    private static final ActionId OPEN = action("composer_open");
+    private static final ActionId ACCEPT = action("call_accept");
+    private static final ActionId DECLINE = action("call_decline");
+    private static final int MAX_MEDIA = 16;
+    private static final int[] NEGOTIATION_DELAY = {2, 8, 20, 40};
+    private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
+
+    public interface Backend {
+        String channelLabel(Player player);
+
+        void toggle(Player player);
+
+        boolean open(Player player);
+
+        default void composerActivity(Player player, boolean open) {}
+
+        default void callAction(Player player, UUID invitation, boolean accept) {}
+    }
+
+    private final JavaPlugin plugin;
+    private final ExpertBridgeApi api;
+    private final Uis uis;
+    private final Uis.Owner owner;
+    private final Backend backend;
+    private final Map<UUID, View> views = new HashMap<>();
+    private final Map<UUID, Object> negotiated = new HashMap<>();
+    private final Subscription actions;
+    private final Subscription closes;
+    private final Subscription sessions;
+    private ClientNotices notices;
+    private ClientNotices.Owner noticeOwner;
+    private Subscription toastActions;
+    private boolean closed;
+
+    public Dev38ChatSurface(JavaPlugin plugin, ExpertBridgeApi api, Uis uis, Uis.Owner sharedOwner, Backend backend) {
+        this.plugin = plugin;
+        this.api = api;
+        this.uis = uis;
+        this.owner = sharedOwner;
+        this.backend = backend;
+        actions = owner.onAction(this::action);
+        closes = owner.onClose(event -> {
+            View view = views.get(event.player());
+            if (TEMPLATE.equals(event.template()) && view != null && event.session().equals(view.session)) {
+                forget(event.player(), view);
+            }
+        });
+        sessions = api.onSession(event -> {
+            UUID id = event.player();
+            if (!event.connected() || event.state() != ClientState.ACTIVE) {
+                negotiated.remove(id);
+                closeView(id);
+            } else {
+                probe(id);
+            }
+        });
+        registerNotices();
+        plugin.getServer().getOnlinePlayers().forEach(player -> {
+            if (api.state(player.getUniqueId()) == ClientState.ACTIVE) {
+                probe(player.getUniqueId());
+            }
+        });
+    }
+
+    private void registerNotices() {
+        try {
+            if (api.hasClientNotices()) {
+                notices = api.clientNotices();
+                noticeOwner = notices.register(NAMESPACE);
+                try {
+                    toastActions = noticeOwner.onToastAction(this::toastAction);
+                } catch (UnsupportedOperationException unavailable) {
+                    plugin.getLogger().log(Level.FINE, "ExpertBridge interactive notices unavailable", unavailable);
+                }
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge client notices unavailable", unavailable);
+        }
+    }
+
+    private void probe(UUID id) {
+        Object token = new Object();
+        negotiated.put(id, token);
+        probe(id, token, 0);
+    }
+
+    private void probe(UUID id, Object token, int step) {
+        if (closed || negotiated.get(id) != token) {
+            return;
+        }
+        Player player = plugin.getServer().getPlayer(id);
+        if (player == null || !player.hasPermission("expertchat.use") || api.state(id) != ClientState.ACTIVE
+                || refresh(player) || step == NEGOTIATION_DELAY.length) {
+            negotiated.remove(id, token);
+            return;
+        }
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> probe(id, token, step + 1), NEGOTIATION_DELAY[step]);
+    }
+
+    public boolean refresh(Player player) {
+        UUID id = player.getUniqueId();
+        if (closed || !player.isOnline() || !player.hasPermission("expertchat.use")) {
+            closeView(id);
+            return false;
+        }
+        View view = views.get(id);
+        if (view == null) {
+            view = new View();
+        }
+        view.media.values().removeIf(media -> media.content().expiresAtMillis() <= System.currentTimeMillis());
+        if (show(player, view)) {
+            return true;
+        }
+        closeView(id);
+        return false;
+    }
+
+    public boolean system(UUID viewer, UUID deliveryId, Component rendered) {
+        String full = PLAIN.serialize(rendered);
+        if (full.isBlank() || full.length() > 400) {
+            return false;
+        }
+        return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.SYSTEM,
+                deliveryId.toString(), "", ellipsize(full, 160), full));
+    }
+
+    /** Appends an expanded-only note to a matching native signed message. No native delivery is replaced. */
+    public boolean decorate(UUID viewer, UUID deliveryId, byte[] exactSignature, Component annotation) {
+        if (exactSignature == null || exactSignature.length != 256) {
+            return false;
+        }
+        String note = PLAIN.serialize(annotation).replace('\n', ' ').replace('\r', ' ').strip();
+        if (note.isEmpty()) {
+            return false;
+        }
+        return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.SIGNED_DECORATION,
+                deliveryId.toString(), HexFormat.of().formatHex(exactSignature), "", ellipsize(note, 400)));
+    }
+
+    public boolean remove(UUID viewer, UUID deliveryId) {
+        Player player = plugin.getServer().getPlayer(viewer);
+        if (player != null) {
+            clearPreview(player, deliveryId);
+        }
+        return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.REMOVE,
+                deliveryId.toString(), "", "", ""));
+    }
+
+    public Optional<UUID> composerSession(Player player) {
+        View view = views.get(player.getUniqueId());
+        return !closed && player.hasPermission("expertchat.use") && view != null && view.editing
+                ? Optional.of(view.session) : Optional.empty();
+    }
+
+    public boolean clearPreview(Player player, UUID deliveryId) {
+        View view = views.get(player.getUniqueId());
+        return view != null && view.media.remove(deliveryId.toString()) != null && refresh(player);
+    }
+
+    /** The caller supplies a fresh, audience-checked lease for an already delivered entry. */
+    public boolean preview(Player player, UUID deliveryId, MediaView media) {
+        if (composerSession(player).isEmpty() || media.content().expiresAtMillis() <= System.currentTimeMillis()) {
+            return false;
+        }
+        View view = views.get(player.getUniqueId());
+        String id = deliveryId.toString();
+        var previous = new LinkedHashMap<>(view.media);
+        view.media.remove(id);
+        view.media.put(id, media);
+        if (view.media.size() > MAX_MEDIA) {
+            view.media.pollFirstEntry();
+        }
+        if (show(player, view)) {
+            return true;
+        }
+        view.media.clear();
+        view.media.putAll(previous);
+        return false;
+    }
+
+    public boolean invite(Player player, UUID invitation, String title, String body,
+                          String acceptLabel, String declineLabel, int ttlMillis) {
+        if (ttlMillis < 1000 || ttlMillis > 30000) {
+            return false;
+        }
+        UUID id = player.getUniqueId();
+        try {
+            return toastActions != null && player.hasPermission("expertchat.call") && supportsNotices(id)
+                    && noticeOwner.toast(id, new ClientNotices.Toast(invitation.toString(), ellipsize(title, 80),
+                    ellipsize(body, 180), ClientNotices.Signal.INFO, ttlMillis,
+                    List.of(new ClientNotices.ToastAction(ACCEPT, acceptLabel), new ClientNotices.ToastAction(DECLINE, declineLabel))));
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge call toast unavailable", unavailable);
+            return false;
+        }
+    }
+
+    public void dismiss(Player player, UUID invitation) {
+        try {
+            if (supportsNotices(player.getUniqueId())) {
+                noticeOwner.dismissToast(player.getUniqueId(), invitation.toString());
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge toast already unavailable", unavailable);
+        }
+    }
+
+    private void toastAction(ClientNotices.ToastRequest request) {
+        if (closed || !ACCEPT.equals(request.action()) && !DECLINE.equals(request.action())) {
+            return;
+        }
+        UUID invitation;
+        try {
+            invitation = UUID.fromString(request.id());
+        } catch (IllegalArgumentException invalidId) {
+            return;
+        }
+        Player player = plugin.getServer().getPlayer(request.player());
+        if (player != null && player.hasPermission("expertchat.call")) {
+            backend.callAction(player, invitation, ACCEPT.equals(request.action()));
+        }
+    }
+
+    private boolean deliver(UUID viewer, ClientNotices.ChatEntry entry) {
+        try {
+            return supportsNotices(viewer) && noticeOwner.entry(viewer, entry);
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge chat entry unavailable", unavailable);
+            return false;
+        }
+    }
+
+    private boolean supportsNotices(UUID viewer) {
+        return !closed && noticeOwner != null && api.hasClientNotices() && notices.supportsChatEntries(viewer);
+    }
+
+    private void action(Uis.Action event) {
+        if (!TEMPLATE.equals(event.template())) {
+            return;
+        }
+        View view = views.get(event.player());
+        Player player = plugin.getServer().getPlayer(event.player());
+        if (view == null || player == null || !event.session().equals(view.session)) {
+            return;
+        }
+        if (!player.hasPermission("expertchat.use")) {
+            closeView(event.player());
+            return;
+        }
+        if (LIFECYCLE.equals(event.action())) {
+            if (event.value().equals("OPEN")) {
+                activity(player, view, true);
+            } else if (event.value().equals("CLOSE")) {
+                boolean hadMedia = !view.media.isEmpty();
+                view.media.clear();
+                activity(player, view, false);
+                if (hadMedia && views.get(event.player()) == view) {
+                    refresh(player);
+                }
+            }
+        } else if (TOGGLE.equals(event.action()) && view.editing) {
+            backend.toggle(player);
+            refresh(player);
+        } else if (OPEN.equals(event.action()) && view.editing && !backend.open(player)) {
+            player.sendMessage(Component.text(localize(player, "История доступна через /chat history.",
+                    "Use /chat history to open chat history.")));
+        }
+    }
+
+    private boolean show(Player player, View view) {
+        try {
+            UUID id = player.getUniqueId();
+            UiDocument document = toolbar(player, view.media);
+            if (uis.capabilities(id).filter(peer -> peer.supports(document)).isEmpty()) {
+                return false;
+            }
+            if (view.session == null) {
+                view.session = owner.chatComposer(id, document);
+                views.put(id, view);
+            } else if (!document.equals(view.displayed) && !owner.updateLive(id, view.session, document)) {
+                return false;
+            }
+            view.displayed = document;
+            return true;
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge chat toolbar unavailable", unavailable);
+            return false;
+        }
+    }
+
+    private UiDocument toolbar(Player player, Map<String, MediaView> media) {
+        String channel = backend.channelLabel(player);
+        String channelLabel = channel == null || channel.isBlank() ? localize(player, "Канал", "Channel") : channel;
+        var channelButton = UiNodes.node("channel", UiDocument.Kind.BUTTON).text(ellipsize(channelLabel, 80)).action(TOGGLE).build();
+        var openButton = UiNodes.node("open", UiDocument.Kind.BUTTON).text("ExpertChat").action(OPEN).build();
+        var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
+                .chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
+                .add(channelButton, openButton).build();
+        return new UiDocument(TEMPLATE, 33, root, UiDocument.Surface.CHAT_COMPOSER);
+    }
+
+    private void closeView(UUID player) {
+        View view = views.get(player);
+        if (view == null) {
+            return;
+        }
+        forget(player, view);
+        try {
+            owner.close(player, view.session);
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge chat toolbar already closed", unavailable);
+        }
+    }
+
+    private void forget(UUID id, View view) {
+        views.remove(id, view);
+        Player player = plugin.getServer().getPlayer(id);
+        if (player != null) {
+            activity(player, view, false);
+        }
+    }
+
+    private void activity(Player player, View view, boolean open) {
+        if (view.editing != open) {
+            view.editing = open;
+            backend.composerActivity(player, open);
+        }
+    }
+
+    private void release(Subscription subscription) {
+        if (subscription != null) {
+            try {
+                subscription.close();
+            } catch (RuntimeException | LinkageError unavailable) {
+                plugin.getLogger().log(Level.FINE, "ExpertBridge subscription already unavailable", unavailable);
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        negotiated.clear();
+        release(actions);
+        release(closes);
+        release(sessions);
+        release(toastActions);
+        List.copyOf(views.keySet()).forEach(this::closeView);
+        try {
+            if (noticeOwner != null) {
+                noticeOwner.close();
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge notice owner already unavailable", unavailable);
+        }
+    }
+
+    private static ActionId action(String key) {
+        return new ActionId(NAMESPACE + ':' + key);
+    }
+
+    private static String localize(Player player, String ru, String en) {
+        return player.locale().getLanguage().equals("ru") ? ru : en;
+    }
+
+    private static String ellipsize(String value, int max) {
+        if (value.length() <= max) {
+            return value;
+        }
+        int end = max - 1;
+        if (Character.isHighSurrogate(value.charAt(end - 1))) {
+            --end;
+        }
+        return value.substring(0, end) + "…";
+    }
+
+    private static final class View {
+        final LinkedHashMap<String, MediaView> media = new LinkedHashMap<>();
+        UUID session;
+        UiDocument displayed;
+        boolean editing;
+    }
+}

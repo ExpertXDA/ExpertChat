@@ -1,0 +1,46 @@
+name: ExpertChat
+version: ${version}
+main: ru.expertchat.ExpertChatPlugin
+api-version: '1.21.11'
+softdepend: [ExpertBridge, voicechat, LuckPerms, PlaceholderAPI, Vault, Essentials]
+commands:
+  expertchat: {description: ExpertChat menu and administration, aliases: [ec]}
+  chat: {description: Channels and message history}
+  ecmsg: {description: ExpertChat private message}
+  ecreply: {description: Reply to a private message}
+  ecignore: {description: Toggle ignoring a player, aliases: [ignore]}
+  showitem: {description: Share the item in your main hand}
+  showinv: {description: Share a snapshot of your inventory}
+  showender: {description: Share a snapshot of your ender chest}
+  call: {description: Manage ExpertChat voice calls}
+  musicdisc: {description: Import audio and create custom music discs, permission: expertchat.music.manage}
+permissions:
+  expertchat.use: {default: true}
+  expertchat.dm: {default: true}
+  expertchat.card.item: {default: true}
+  expertchat.card.inventory: {default: true}
+  expertchat.card.ender: {default: op}
+  expertchat.card.details: {default: op}
+  expertchat.format: {default: op}
+  expertchat.media.upload: {default: true}
+  expertchat.channel.local.send: {default: true}
+  expertchat.channel.local.read: {default: true}
+  expertchat.channel.local.history: {default: true}
+  expertchat.channel.global.send: {default: true}
+  expertchat.channel.global.read: {default: true}
+  expertchat.channel.global.history: {default: true}
+  expertchat.channel.trade.send: {default: true}
+  expertchat.channel.trade.read: {default: true}
+  expertchat.channel.trade.history: {default: true}
+  expertchat.channel.staff.send: {default: op}
+  expertchat.channel.staff.read: {default: op}
+  expertchat.channel.staff.history: {default: op}
+  expertchat.admin: {default: op}
+  expertchat.moderate: {default: op}
+  expertchat.pin: {default: op}
+  expertchat.spy.local: {default: op}
+  expertchat.spy.social: {default: op}
+  expertchat.call: {default: true}
+  expertchat.call.admin: {default: op}
+  expertchat.music.manage: {default: op}
+  expertchat.music.use: {default: true}

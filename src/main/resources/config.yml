@@ -1,0 +1,48 @@
+# Language used for plugin replies. Options: en_US, ru_RU.
+locale: ru_RU
+# Vanilla commands can be reclaimed on startup. Existing plugin commands win by default.
+aliases:
+  msg: true
+  reply: true
+  mute: false
+  override-existing: false
+chat:
+  # Maximum number of Unicode code points in a message.
+  max-length: 256
+  # Maximum history page size, including search results.
+  history-page-size: 15
+  # Notify a player only if they receive the message and allow mentions.
+  mention-sound: true
+direct:
+  # Types allowed alongside plain text in private conversations.
+  attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+moderation:
+  spam-seconds: 1
+  repeated-seconds: 6
+  caps-min-letters: 12
+  caps-max-percent: 85
+  allow-links: true
+  blocked-words: []
+cards:
+  ttl-minutes: 30
+  cooldown-seconds: 10
+  ender-enabled: false
+  markers:
+    item: '[item]'
+    inventory: '[inv]'
+    ender: '[ender]'
+integrations:
+  luckperms: true
+  placeholderapi: true
+  vault: true
+  vanish: true
+  # Apply active EssentialsX mutes to ExpertChat delivery paths.
+  essentials-mutes: true
+# Empty format leaves the server's own join/quit message in place.
+notifications:
+  join: ''
+  quit: ''
+music-discs:
+  enabled: false
+  radius: 48
+  ffmpeg: ffmpeg
