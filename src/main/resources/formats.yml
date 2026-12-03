@@ -1,8 +1,9 @@
 # MiniMessage or legacy & codes. {message}, {prefix}, {player}, {suffix},
 # {sender}, {receiver} and {channel} are inserted as components.
+# <channel_suggest> makes the channel badge insert the configured prefix.
 formats:
-  local: '<green>[Л]</green> {prefix}{player}{suffix}<gray>: </gray>{message}'
-  global: '<aqua>[Г]</aqua> {prefix}{player}{suffix}<gray>: </gray>{message}'
+  local: "<hover:show_text:'Видно игрокам поблизости'><#82E6C7>[L]</#82E6C7></hover> {prefix}<#F2F6FF>{player}</#F2F6FF>{suffix}<#8293AF> › </#8293AF><#E6EDF8>{message}</#E6EDF8>"
+  global: "<hover:show_text:'Глобальный чат. Нажми, чтобы подставить префикс'><channel_suggest><#C9B5FF>[G]</#C9B5FF></channel_suggest></hover> {prefix}<#F2F6FF>{player}</#F2F6FF>{suffix}<#8293AF> › </#8293AF><#E6EDF8>{message}</#E6EDF8>"
   trade: '<gold>[Торговля]</gold> {prefix}{player}{suffix}<gray>: </gray>{message}'
   staff: '<red>[Администрация]</red> {prefix}{player}{suffix}<gray>: </gray>{message}'
   private: '<light_purple>[ЛС]</light_purple> {sender} → {receiver}<gray>: </gray>{message}'

@@ -8,6 +8,7 @@ import org.bukkit.inventory.ItemStack;
 import ru.expertchat.ChatModel.Message;
 import ru.expertchat.ChatModel.Report;
 import ru.expertchat.api.ExpertChatApi.Content;
+import ru.expertchat.api.ExpertChatApi.Scope;
 import ru.expertchat.bridge.Dev38Messenger;
 import ru.expertchat.media.MediaService;
 
@@ -49,12 +50,16 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
             return List.of();
         }
         List<Dev38Messenger.Conversation> result = new ArrayList<>();
-        chat.channels(player).stream().filter(channel -> chat.canHistory(player, channel)).forEach(channel ->
-                result.add(new Dev38Messenger.Conversation(channel.id(), channel.label(), writable(player, channel.id()))));
+        chat.channels(player).stream().filter(channel -> chat.canHistory(player, channel)).forEach(channel -> {
+            double radius = channel.scope() == Scope.RADIUS
+                    ? channel.worldRadius().getOrDefault(player.getWorld().getName(), channel.radius()) : -1;
+            result.add(new Dev38Messenger.Conversation(channel.id(), channel.label(), writable(player, channel.id()),
+                    false, radius, channel.symbol()));
+        });
         for (ChatStorage.DirectPeer peer : chat.directPeers(player)) {
             String id = ChatModel.direct(player.getUniqueId(), peer.player());
             if (chat.canReadDestination(player, id)) {
-                result.add(new Dev38Messenger.Conversation(id, peer.name(), writable(player, id)));
+                result.add(new Dev38Messenger.Conversation(id, peer.name(), writable(player, id), true, -1, ""));
             }
         }
         return List.copyOf(result);
@@ -67,13 +72,16 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
 
     @Override public String selectedConversation(Player player) { return chat.selected(player).id(); }
 
-    @Override public CompletionStage<String> openDirect(Player player, String name) {
-        Player peer = Bukkit.getPlayerExact(name.strip());
-        if (peer == null || !chat.directAllowed(player, peer)) {
-            return CompletableFuture.completedFuture(null);
-        }
+    @Override public List<Dev38Messenger.DirectRecipient> directRecipients(Player player) {
+        return Bukkit.getOnlinePlayers().stream().filter(peer -> chat.directAllowed(player, peer))
+                .map(peer -> new Dev38Messenger.DirectRecipient(peer.getUniqueId(), peer.getName())).toList();
+    }
+
+    @Override public String openDirect(Player player, UUID recipient) {
+        Player peer = Bukkit.getPlayer(recipient);
+        if (peer == null || !chat.directAllowed(player, peer)) return null;
         chat.rememberDirect(player, peer);
-        return CompletableFuture.completedFuture(ChatModel.direct(player.getUniqueId(), peer.getUniqueId()));
+        return ChatModel.direct(player.getUniqueId(), peer.getUniqueId());
     }
 
     @Override public CompletionStage<Dev38Messenger.Page> history(Player player, String destination, String filter, String cursor,

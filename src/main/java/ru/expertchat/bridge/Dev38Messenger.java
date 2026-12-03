@@ -44,14 +44,15 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     public static final String NAMESPACE = "expertchatui";
     static final ActionId MESSENGER = action("messenger");
     static final ActionId SETTINGS = action("settings");
-    static final ActionId DIRECT = action("direct");
     static final ActionId CARD = action("card");
     static final int PAGE_SIZE = 24;
     private static final int ROW_LIMIT = 72;
     private static final int MEDIA_VISIBLE_LIMIT = 6;
     private static final int MEDIA_CACHE_LIMIT = 16;
 
-    public record Conversation(String id, String label, boolean writable) {}
+    public record Conversation(String id, String label, boolean writable, boolean direct, double radius, String symbol) {}
+
+    public record DirectRecipient(UUID id, String name) {}
 
     public record Row(UUID id, UUID authorId, String author, String text, Instant created, UUID attachmentId,
                       String kind, UUID replyId, long version, String reactions, boolean pinned) {}
@@ -98,9 +99,9 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
         default boolean visible(Player player, String id, Row row) { return true; }
 
-        default CompletionStage<String> openDirect(Player player, String name) {
-            return CompletableFuture.completedFuture(null);
-        }
+        default List<DirectRecipient> directRecipients(Player player) { return List.of(); }
+
+        default String openDirect(Player player, UUID recipient) { return null; }
 
         default boolean allowsAttachment(Player player, String id, String kind) { return false; }
 
@@ -313,15 +314,18 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         }
         if (SETTINGS.equals(event.template())) {
             changePreference(player, window, event);
-        } else if (DIRECT.equals(event.template())) {
-            direct(player, window, event);
         } else if (MESSENGER.equals(event.template())) {
-            if (event.key().startsWith("channel-")) {
-                select(player, window, event.key().substring("channel-".length()));
+            if (window.pickingDirect) {
+                direct(player, window, event);
                 return;
             }
             switch (event.key()) {
                 case "search" -> changeSearch(player, window, event.value());
+                case "history-search" -> {
+                    window.searchOpen = !window.searchOpen;
+                    if (!window.searchOpen && !window.search.isEmpty()) changeSearch(player, window, "");
+                    else scheduleRender(player, window);
+                }
                 case "channel-search" -> {
                     window.navSearch = Dev38MessengerLayout.limit(event.value().strip(), 100);
                     scheduleRender(player, window);
@@ -330,7 +334,11 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "settings" -> navigate(player, window, event.revision(), layout.settings(player));
                 case "direct" -> {
                     window.directName = "";
-                    navigate(player, window, event.revision(), layout.direct(player));
+                    window.directStatus = "";
+                    window.directPage = 0;
+                    window.pickingDirect = true;
+                    stopActivity(player, window);
+                    scheduleRender(player, window);
                 }
                 case "attach" -> attachment(player, window, event.value());
                 case "clear-attachment" -> {
@@ -346,7 +354,9 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                     scheduleRender(player, window);
                 }
                 case "refresh" -> load(player, window, "", true, PAGE_SIZE);
-                default -> { }
+                default -> {
+                    if (event.key().startsWith("channel-")) select(player, window, event.key().substring("channel-".length()));
+                }
             }
         }
     }
@@ -371,6 +381,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         window.scopeVersion++;
         window.conversation = next.id();
         window.search = "";
+        window.searchOpen = false;
         window.reply = null;
         window.edit = null;
         window.attachment = null;
@@ -605,29 +616,31 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         });
     }
 
-    private void direct(Player player, Window window, Uis.Action action) {
-        if (action.key().equals("direct-name")) {
-            window.directName = action.value().strip();
-            return;
-        }
-        if (!action.key().equals("direct-open")) return;
-        if (!window.directName.matches("[A-Za-z0-9_]{1,16}")) {
-            owner.updateLive(player.getUniqueId(), window.session,
-                    layout.direct(player, word(player, "Укажи корректный ник игрока.", "Enter a valid player name.")));
-            return;
-        }
-        finish(backend.openDirect(player, window.directName), id -> {
-            if (!current(player, window) || !DIRECT.equals(window.template)) return;
-            var available = backend.conversations(player).stream().filter(c -> c.id().equals(id)).findFirst();
-            if (available.isPresent()) {
-                changeConversation(player, window, available.get());
-                owner.updateLive(player.getUniqueId(), window.session,
-                        layout.direct(player, word(player, "Диалог выбран. Нажми Esc.", "Conversation selected. Press Esc.")));
-            } else {
-                owner.updateLive(player.getUniqueId(), window.session,
-                        layout.direct(player, word(player, "Игрок или диалог недоступен.", "Player or conversation unavailable.")));
+    private void direct(Player player, Window window, Uis.Action event) {
+        switch (event.key()) {
+            case "direct-back" -> window.pickingDirect = false;
+            case "direct-name" -> {
+                window.directName = Dev38MessengerLayout.limit(event.value().strip(), 64);
+                window.directPage = 0;
+                window.directStatus = "";
             }
-        });
+            case "direct-prev" -> window.directPage = Math.max(0, window.directPage - 1);
+            case "direct-next" -> window.directPage++;
+            default -> {
+                String prefix = "direct-player-";
+                if (!event.key().startsWith(prefix)) return;
+                UUID recipient = UUID.fromString(event.key().substring(prefix.length()));
+                String target = backend.openDirect(player, recipient);
+                var selected = backend.conversations(player).stream().filter(c -> c.id().equals(target)).findFirst();
+                if (selected.isPresent()) {
+                    window.pickingDirect = false;
+                    if (!window.conversation.equals(target)) changeConversation(player, window, selected.get());
+                } else {
+                    window.directStatus = word(player, "Игрок больше недоступен.", "The player is no longer available.");
+                }
+            }
+        }
+        scheduleRender(player, window);
     }
 
     private void openMedia(Player player, Window window, Conversation conversation) {
@@ -724,6 +737,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private UiDocument build(Player player, Window window) {
+        if (window.pickingDirect) return layout.direct(player, window, backend.directRecipients(player));
         var available = backend.conversations(player);
         var selected = available.stream().filter(it -> it.id().equals(window.conversation)).findFirst().orElseThrow();
         return layout.messenger(player, window, available, selected);
@@ -827,8 +841,12 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         long scopeVersion;
         String conversation;
         String search = "";
+        boolean searchOpen;
         String navSearch = "";
         String directName = "";
+        String directStatus = "";
+        int directPage;
+        boolean pickingDirect;
         String before = "";
         String after = "";
         String status = "";

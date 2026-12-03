@@ -15,6 +15,7 @@ import org.bukkit.entity.Player;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -23,17 +24,24 @@ import static dev.expertbridge.api.UiDocument.Kind.*;
 import static ru.expertchat.bridge.Dev38Messenger.*;
 
 final class Dev38MessengerLayout {
-    private static final int WIDTH = 506;
-    private static final int SIDE_WIDTH = 119;
-    private static final int FEED_WIDTH = WIDTH - SIDE_WIDTH - 4;
-    private static final int FEED_HEIGHT = 95;
-    private static final int ATTACHMENT_WIDTH = 156;
-    private static final int COMPOSER_HEIGHT = 44;
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault());
+    private static final int WIDTH = 612;
+    private static final int SIDEBAR = 174;
+    private static final int THREAD = WIDTH - SIDEBAR - 4;
+    private static final int ROW_HEIGHT = 32;
+    private static final String FLAT_WINDOW = "bridge.window/flat/1";
+    private static final String BUBBLE_SIDES = "bridge.measured/bubbles/1:";
+    private static final int MAX_FEED_HEIGHT = 115;
+    private static final int DRAFT_HEIGHT = 20;
+    private static final int ATTACHMENT_HEIGHT = 44;
+    private static final int TOOL_SIZE = 17;
+    private static final int LOCAL = 0xFF82E6C7;
+    private static final int GLOBAL = 0xFFC9B5FF;
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault());
     private static final Set<String> TOGGLES = Set.of("reducedmotion", "gifautoplay", "mentions", "notifications", "calls",
             "groupcalls", "typing", "showtyping", "showimages", "glass", "blur");
-    private static final UiPresentation.Theme DARK = new UiPresentation.Theme(0xDF10101D, 0xFF1D2033, 0xFF262941,
-            0xFF535575, 0xFFF3F5FF, 0xFFAEB5CF, 0xFF79DFFF, 0xFFC8B6FF, 0xFFE0D4FF, 0xFFFF9998, 0xFF94DFC2);
+    private static final UiPresentation.Theme DARK = new UiPresentation.Theme(0xED101522, 0xFF182437, 0xFF25334B,
+            0xFF47658A, 0xFFF2F6FF, 0xFFB4C4D9, 0xFF79DFFF, GLOBAL, 0xFFE4DBFF, 0xFFFFA8AA, LOCAL);
     private static final UiPresentation.Theme LIGHT = new UiPresentation.Theme(0xECF1F1FA, 0xFFE4E7F5, 0xFFD8DDF1,
             0xFF727A9B, 0xFF161827, 0xFF4F5671, 0xFF005D78, 0xFF554088, 0xFF45316B, 0xFF982C37, 0xFF24694B);
 
@@ -44,64 +52,187 @@ final class Dev38MessengerLayout {
     }
 
     UiDocument messenger(Player player, Window view, List<Conversation> conversations, Conversation selected) {
-        var root = UiNodes.node("root", COLUMN).size(WIDTH, 191).text("ExpertChat").presentation(style(player));
-        var toolbar = UiNodes.node("toolbar", ROW).size(WIDTH, 18);
-        toolbar.add(text("search-label", word(player, "История", "History"), 62, 18),
-                UiNodes.node("search", SEARCH).size(WIDTH - 236, 18).text(view.search)
-                        .tooltip(word(player, "Поиск по истории", "Search messages")).action(action("search")).build(),
-                button("direct", 75, word(player, "Новый чат", "New chat")),
-                button("settings", 87, word(player, "Настройки", "Settings")));
-        root.add(toolbar.build());
-
-        var nav = UiNodes.node("channels", COLUMN).size(SIDE_WIDTH - 4, FEED_HEIGHT).insets(0, 0, 3, 0, 3);
-        String query = view.navSearch.toLowerCase(Locale.ROOT);
-        var ordered = conversations.stream().filter(entry -> entry.label().toLowerCase(Locale.ROOT).contains(query)
-                || entry.id().toLowerCase(Locale.ROOT).contains(query)).limit(192).toList();
-        for (Conversation entry : ordered) {
-            String key = "channel-" + scopeKey(entry.id());
-            String label = limit(entry.label(), 76);
-            if (entry.id().equals(selected.id())) label = "› " + label;
-            nav.add(UiNodes.node(key, BUTTON).size(SIDE_WIDTH - 5, 18).text(label).tooltip(limit(entry.label(), 120))
-                    .buttonState(entry.id().equals(selected.id())).action(action("channel")).build());
-        }
-        var navViewport = UiNodes.node("nav-scroll", SCROLL).size(SIDE_WIDTH, FEED_HEIGHT - 36).add(nav.build()).build();
-        var sidebar = UiNodes.node("sidebar", COLUMN).size(SIDE_WIDTH, FEED_HEIGHT)
-                .add(text("channel-search-label", word(player, "Найти чат", "Find a chat"), SIDE_WIDTH - 3, 10),
-                        UiNodes.node("channel-search", SEARCH).size(SIDE_WIDTH - 3, 18).text(view.navSearch)
-                                .action(action("channel-search")).build(), navViewport).build();
-        List<MeasuredList.Row> rows = renderRows(player, selected, view);
-        var feed = UiNodes.node("history", MEASURED_LIST).size(FEED_WIDTH, FEED_HEIGHT)
-                .text(limit(selected.label(), 120)).action(action("history"))
-                .measuredList(new MeasuredList(view.generation, view.before, view.after, PAGE_SIZE, 27, true, rows)).build();
-        root.add(UiNodes.node("content", ROW).size(WIDTH, FEED_HEIGHT).add(sidebar, feed).build());
-
+        List<MeasuredList.Row> rows = view.rows.stream().map(row -> measuredRow(player, selected, view, row)).toList();
+        boolean picker = view.input != null && view.edit == null && view.attachment == null;
         String status = status(player, view, selected);
-        var footer = UiNodes.node("status-row", ROW).size(WIDTH, 16)
-                .add(text("status", status, WIDTH - 178, 15), button("refresh", 76, word(player, "Обновить", "Refresh")));
-        if (view.reply != null || view.edit != null) {
-            footer.add(button("clear-reply", 87, word(player, "Отменить", "Cancel")));
+        boolean reply = view.reply != null || view.edit != null;
+        if (status.isEmpty() && reply) {
+            status = view.edit != null ? word(player, "Редактирование сообщения", "Editing message")
+                    : word(player, "Ответ на сообщение", "Replying to a message");
         }
-        root.add(footer.build());
-
-        if (selected.writable()) {
-            int maxText = Math.clamp(backend.maxDraftCodePoints(player), 1, 2047);
-            boolean input = view.input != null && view.edit == null && view.attachment == null;
-            var composer = UiNodes.node("composer", ROW).size(WIDTH, COMPOSER_HEIGHT)
-                    .add(UiNodes.node("draft", LOCAL_DRAFT).size(input || view.attachment != null ? WIDTH - ATTACHMENT_WIDTH - 4 : WIDTH, COMPOSER_HEIGHT)
-                            .text(word(player, "Сообщение… Enter — отправить", "Message… Enter to send"))
-                            .action(action("submit"))
-                            .draft(new UiDraft(scopeKey(view.conversation), Math.min(4094, maxText * 4), maxText, true,
-                                    view.reply == null ? "" : view.reply.toString(),
-                                    view.attachment == null ? List.of() : List.of(view.attachment.toString()))).build());
-            if (input) {
-                composer.add(UiNodes.node("attach", ATTACHMENT_INPUT).size(ATTACHMENT_WIDTH, COMPOSER_HEIGHT)
-                        .text(word(player, "Вложение", "Attachment")).action(action("attach")).attachment(view.input).build());
-            } else if (view.attachment != null) {
-                composer.add(button("clear-attachment", ATTACHMENT_WIDTH, word(player, "Снять вложение", "Remove attachment")));
-            }
-            root.add(composer.build());
-        }
+        int composerHeight = picker && selected.writable() ? DRAFT_HEIGHT + 4 + ATTACHMENT_HEIGHT : DRAFT_HEIGHT;
+        int statusHeight = status.isEmpty() ? 0 : 24;
+        int feedHeight = Math.min(feedHeight(rows), 172 - 34 - composerHeight - statusHeight);
+        int height = 34 + feedHeight + composerHeight + statusHeight;
+        var root = UiNodes.node("root", COLUMN).size(WIDTH, height).text("ExpertChat").tooltip(FLAT_WINDOW).presentation(style(player));
+        root.add(UiNodes.node("workspace", ROW).size(WIDTH, height)
+                .add(sidebar(player, view, conversations, selected, height),
+                        thread(player, view, selected, rows, feedHeight, status, reply, picker)).build());
         return new UiDocument(MESSENGER, 33, root.build());
+    }
+
+    private static int feedHeight(List<MeasuredList.Row> rows) {
+        if (rows.isEmpty()) return 20;
+        if (rows.size() >= 4 || rows.stream().anyMatch(row -> row.media() != null)) {
+            return MAX_FEED_HEIGHT;
+        }
+        int height = rows.stream().mapToInt(row -> {
+            // Allow wrapping at the narrow end of the layout. The client measures exact glyph widths and scrolls any overflow.
+            int lines = row.text().lines().mapToInt(line -> Math.max(1, Math.ceilDiv(line.codePointCount(0, line.length()), 26))).sum();
+            return Math.max(ROW_HEIGHT, lines * 9 + 14);
+        }).sum();
+        return Math.min(height, MAX_FEED_HEIGHT);
+    }
+
+    private UiDocument.Node sidebar(Player player, Window view, List<Conversation> conversations, Conversation selected, int height) {
+        var actions = UiNodes.node("sidebar-actions", CANVAS).size(36, 16).canvas(new UiCanvas.Scene(List.of()))
+                .add(tool("direct", 0, 0, "+", word(player, "Новый диалог", "New conversation")),
+                        tool("settings", 19, 0, "⋯", word(player, "Настройки", "Settings")));
+        var heading = UiNodes.node("sidebar-header", ROW).size(SIDEBAR, 16)
+                .add(text("chat-list-title", word(player, "Чаты", "Chats"), 48, 10), actions.build());
+        var sidebar = UiNodes.node("sidebar", COLUMN).size(SIDEBAR, height).insets(2, 0, 5, 0, 4)
+                .add(heading.build(), search("channel-search", view.navSearch, 0, 0, SIDEBAR, word(player, "Поиск чатов", "Find a chat")));
+        String query = view.navSearch.toLowerCase(Locale.ROOT);
+        var visible = conversations.stream().filter(entry -> entry.label().toLowerCase(Locale.ROOT).contains(query)
+                || title(player, entry).toLowerCase(Locale.ROOT).contains(query)
+                || entry.id().toLowerCase(Locale.ROOT).contains(query)).limit(192).toList();
+        var direct = visible.stream().filter(Conversation::direct).toList();
+        int navHeight = Math.max(14, visible.size() * 18 - 4 + (direct.isEmpty() ? 0 : 14));
+        var list = UiNodes.node("nav-scroll", SCROLL).size(SIDEBAR, Math.min(navHeight, Math.max(104, height - 38)));
+        if (visible.isEmpty()) list.add(text("none", word(player, "Чаты не найдены", "No chats found"), SIDEBAR, 14));
+        addConversations(player, list, visible.stream().filter(entry -> !entry.direct()).toList(), selected);
+        if (!direct.isEmpty()) {
+            list.add(text("direct-chats", word(player, "Личные", "Direct messages"), SIDEBAR, 10));
+            addConversations(player, list, direct, selected);
+        }
+        return sidebar.add(list.build()).build();
+    }
+
+    private void addConversations(Player player, UiNodes.Builder list, List<Conversation> entries, Conversation selected) {
+        for (Conversation entry : entries) {
+            boolean active = entry.id().equals(selected.id());
+            String key = "channel-" + scopeKey(entry.id());
+            String name = title(player, entry);
+            String mark = channelMark(entry);
+            list.add(UiNodes.node(key, ROW).size(SIDEBAR, 14).text(name).tooltip(name)
+                    .selected(active).action(action("channel"))
+                    .add(label(key + "-label", (active ? "› " : "") + mark + " " + name, 1, 3, SIDEBAR - 7, 10)).build());
+        }
+    }
+
+    private UiDocument.Node thread(Player player, Window view, Conversation selected, List<MeasuredList.Row> rows,
+                                   int feedHeight, String status, boolean reply, boolean picker) {
+        String title = title(player, selected);
+        var pane = UiNodes.node("thread", COLUMN).size(THREAD, 172)
+                .add(surface("thread-accent", 0, 0, THREAD, 1, color(selected)), threadHeader(player, view, selected));
+        var sides = new StringBuilder(BUBBLE_SIDES);
+        var viewer = player.getUniqueId();
+        for (Row row : view.rows) sides.append(viewer.equals(row.authorId()) ? '1' : '0');
+        pane.add(UiNodes.node("history", MEASURED_LIST).size(THREAD, feedHeight).action(action("history")).text(title)
+                .tooltip(sides.toString())
+                .measuredList(new MeasuredList(view.generation, view.before, view.after, PAGE_SIZE, ROW_HEIGHT, true, rows)).build());
+        if (!status.isEmpty()) {
+            var statusRow = UiNodes.node("status-row", ROW).size(THREAD, 14)
+                    .add(text("status", status, 170, 14));
+            if (reply) statusRow.add(toolArea("reply-tools", tool("clear-reply", 0, 0, "×", word(player, "Отменить", "Cancel"))));
+            pane.add(statusRow.build());
+        }
+        if (selected.writable()) pane.add(composer(player, view, picker));
+        else pane.add(toolArea("readonly-tools", tool("refresh", 0, 0, "↻", word(player, "Обновить", "Refresh"))));
+        return pane.build();
+    }
+
+    private UiDocument.Node threadHeader(Player player, Window view, Conversation selected) {
+        var info = UiNodes.node("thread-info", COLUMN).size(view.searchOpen ? 105 : 190, 21).insets(0, 0, 0, 0, 2)
+                .add(text("thread-title", channelMark(selected) + " " + title(player, selected), 210, 10),
+                        text("thread-audience", audience(player, selected), 210, 10));
+        var header = UiNodes.node("thread-header", ROW).size(THREAD, 21).add(info.build());
+        if (view.searchOpen) {
+            header.add(search("search", view.search, 0, 0, 73, word(player, "Поиск по переписке", "Search messages")),
+                    toolArea("search-tools", tool("history-search", 0, 0, "×", word(player, "Закрыть поиск", "Close search"))));
+        } else {
+            header.add(toolArea("search-tools", tool("history-search", 0, 0, "⌕", word(player, "Поиск по переписке", "Search messages"))));
+        }
+        return header.build();
+    }
+
+    private UiDocument.Node composer(Player player, Window view, boolean picker) {
+        int maxText = Math.clamp(backend.maxDraftCodePoints(player), 1, 2047);
+        int draftWidth = !picker && view.attachment != null ? 165 : THREAD;
+        int height = picker ? DRAFT_HEIGHT + 4 + ATTACHMENT_HEIGHT : DRAFT_HEIGHT;
+        var composer = UiNodes.node("composer", picker ? COLUMN : ROW).size(THREAD, height)
+                .add(UiNodes.node("draft", LOCAL_DRAFT).size(draftWidth, DRAFT_HEIGHT)
+                        .text(word(player, "Сообщение…", "Message…"))
+                        .tooltip(word(player, "Enter — отправить · Shift+Enter — новая строка",
+                                "Enter to send · Shift+Enter for a new line"))
+                        .action(action("submit"))
+                        .draft(new UiDraft(scopeKey(view.conversation), Math.min(4094, maxText * 4), maxText, true,
+                                view.reply == null ? "" : view.reply.toString(),
+                                view.attachment == null ? List.of() : List.of(view.attachment.toString()))).build());
+        if (picker) {
+            composer.add(UiNodes.node("attach", ATTACHMENT_INPUT).size(THREAD, ATTACHMENT_HEIGHT)
+                    .text(word(player, "Вложение", "Attachment")).action(action("attach")).attachment(view.input).build());
+        } else if (view.attachment != null) {
+            composer.add(toolArea("attachment-tools", tool("clear-attachment", 0, 0, "×", word(player, "Снять вложение", "Remove attachment"))));
+        }
+        return composer.build();
+    }
+
+    private static UiDocument.Node toolArea(String key, UiDocument.Node button) {
+        return UiNodes.node(key, CANVAS).size(TOOL_SIZE, 14).canvas(new UiCanvas.Scene(List.of())).add(button).build();
+    }
+
+    private static String channelMark(Conversation conversation) {
+        return switch (conversation.id()) {
+            case "local" -> "[L]";
+            case "global" -> "[G]";
+            default -> conversation.direct() ? "@" : "#";
+        };
+    }
+
+    private static String title(Player player, Conversation conversation) {
+        return switch (conversation.label()) {
+            case "Локальный" -> word(player, "Локальный", "Local");
+            case "Глобальный" -> word(player, "Глобальный", "Global");
+            case "Торговля" -> word(player, "Торговля", "Trade");
+            case "Администрация" -> word(player, "Администрация", "Staff");
+            default -> limit(conversation.label(), 80);
+        };
+    }
+
+    private static String audience(Player player, Conversation conversation) {
+        if (conversation.direct()) return word(player, "Личная переписка", "Direct message");
+        if (conversation.radius() >= 0) {
+            String distance = conversation.radius() == Math.rint(conversation.radius())
+                    ? Long.toString((long) conversation.radius()) : Double.toString(conversation.radius());
+            return word(player, "Рядом · " + distance + " блоков", "Nearby · " + distance + " blocks");
+        }
+        if (!conversation.symbol().isEmpty()) return word(player, "Сервер · префикс ", "Server · prefix ") + conversation.symbol();
+        return word(player, "Канал сервера", "Server channel");
+    }
+
+    private static int color(Conversation conversation) {
+        if (conversation.radius() >= 0) return LOCAL;
+        return conversation.symbol().isEmpty() ? 0xFF79DFFF : GLOBAL;
+    }
+
+    private static UiDocument.Node surface(String key, int x, int y, int width, int height, int color) {
+        var edge = new UiCanvas.Mark("edge", UiCanvas.Shape.LINE,
+                List.of(new UiCanvas.Point(.01, 0), new UiCanvas.Point(.99, 0)), 0, .012, color, UiCanvas.Motion.STILL);
+        return UiNodes.node(key, CANVAS).at(x, y).size(width, height).canvas(new UiCanvas.Scene(List.of(edge))).build();
+    }
+
+    private static UiDocument.Node panel(String key, int x, int y, int width, int height) {
+        return UiNodes.node(key, CANVAS).at(x, y).size(width, height)
+                .canvas(new UiCanvas.Scene(List.of())).build();
+    }
+
+    private static UiDocument.Node tool(String key, int x, int y, String glyph, String name) {
+        return UiNodes.node(key, BUTTON).at(x, y).size(TOOL_SIZE, 14).text(glyph).tooltip(name).action(action(key)).build();
+    }
+
+    private static UiDocument.Node search(String key, String value, int x, int y, int width, String hint) {
+        return UiNodes.node(key, SEARCH).at(x, y).size(width, 13).text(value).tooltip(hint).action(action(key)).build();
     }
 
     private String status(Player player, Window view, Conversation selected) {
@@ -115,15 +246,13 @@ final class Dev38MessengerLayout {
         return "";
     }
 
-    private List<MeasuredList.Row> renderRows(Player player, Conversation conversation, Window view) {
-        return view.rows.stream().map(row -> measuredRow(player, conversation, view, row)).toList();
-    }
-
     MeasuredList.Row measuredRow(Player player, Conversation conversation, Window view, Row row) {
         boolean showMedia = Boolean.parseBoolean(backend.preference(player, "showimages", "true"));
         StringBuilder body = new StringBuilder();
         if (row.pinned()) body.append(word(player, "Закреплено · ", "Pinned · "));
-        body.append(row.author()).append("  ·  ").append(TIME.format(row.created())).append('\n');
+        String author = player.getUniqueId().equals(row.authorId()) ? word(player, "Ты", "You") : row.author();
+        boolean today = row.created().atZone(ZoneId.systemDefault()).toLocalDate().equals(java.time.LocalDate.now());
+        body.append(author).append("  ·  ").append((today ? TIME : DATE).format(row.created())).append('\n');
         if (row.replyId() != null) view.rows.stream().filter(other -> other.id().equals(row.replyId())).findFirst()
                 .ifPresent(other -> body.append("↪ ").append(limit(other.author() + ": " + other.text(), 95)).append('\n'));
         body.append(row.text());
@@ -170,8 +299,9 @@ final class Dev38MessengerLayout {
     }
 
     UiDocument settings(Player player) {
-        var body = UiNodes.node("settings-controls", COLUMN).size(300, 204).insets(2, 0, 2, 0, 5);
-        body.add(choice("theme", word(player, "Тема", "Theme"), backend.preference(player, "theme", "dark"),
+        var body = UiNodes.node("settings-scroll", SCROLL).size(246, 145);
+        body.add(text("appearance-heading", word(player, "Оформление", "Appearance"), 242, 11),
+                choice("theme", word(player, "Тема", "Theme"), backend.preference(player, "theme", "dark"),
                         List.of(option("dark", word(player, "Тёмная", "Dark")), option("light", word(player, "Светлая", "Light")))),
                 choice("quality", word(player, "Детализация стекла", "Glass quality"), backend.preference(player, "quality", "high"),
                         List.of(option("high", word(player, "С преломлением", "With refraction")),
@@ -182,17 +312,18 @@ final class Dev38MessengerLayout {
                 toggle(player, "glass", "Стекло", "Glass", true),
                 toggle(player, "blur", "Размытие фона", "Background blur", true),
                 toggle(player, "reducedmotion", "Уменьшить движение", "Reduce motion", false),
+                text("content-heading", word(player, "Сообщения", "Messages"), 242, 11),
                 toggle(player, "showimages", "Показывать изображения", "Show images", true),
                 toggle(player, "gifautoplay", "Автозапуск GIF", "Autoplay GIFs", false),
                 toggle(player, "typing", "Сообщать, что я печатаю", "Share typing activity", true),
                 toggle(player, "showtyping", "Показывать печатающих", "Show who is typing", true),
+                text("notice-heading", word(player, "Уведомления и звонки", "Notifications and calls"), 242, 11),
                 toggle(player, "mentions", "Упоминания", "Mentions", true),
                 toggle(player, "notifications", "Уведомления каналов", "Channel notifications", true),
                 toggle(player, "calls", "Входящие звонки", "Incoming calls", true),
                 toggle(player, "groupcalls", "Групповые приглашения", "Group invitations", true));
-        var viewport = UiNodes.node("settings-scroll", SCROLL).size(300, 160).add(body.build()).build();
-        return new UiDocument(SETTINGS, 33, UiNodes.node("root", COLUMN).size(300, 160)
-                .text(word(player, "ExpertChat · Настройки", "ExpertChat · Settings")).presentation(style(player)).add(viewport).build());
+        return new UiDocument(SETTINGS, 33, UiNodes.node("root", PANEL).size(246, 145)
+                .text(word(player, "Настройки ExpertChat", "ExpertChat settings")).tooltip(FLAT_WINDOW).presentation(style(player)).add(body.build()).build());
     }
 
     boolean validPreference(String key, String value) {
@@ -222,15 +353,37 @@ final class Dev38MessengerLayout {
         };
     }
 
-    UiDocument direct(Player player) { return direct(player, word(player, "Введите точный ник игрока.", "Enter the player's exact name.")); }
-
-    UiDocument direct(Player player, String status) {
-        var input = UiNodes.node("direct-name", TEXT_FIELD).size(218, 22).text("").action(action("direct-name")).build();
-        return new UiDocument(DIRECT, 33, UiNodes.node("root", COLUMN).size(218, 84)
-                .text(word(player, "ExpertChat · Новый диалог", "ExpertChat · New conversation")).presentation(style(player))
-                .add(text("player-name", word(player, "Ник игрока", "Player name"), 218, 11), input,
-                        button("direct-open", 115, word(player, "Открыть диалог", "Open conversation")),
-                        text("direct-status", status, 218, 24)).build());
+    UiDocument direct(Player player, Window view, List<DirectRecipient> players) {
+        int width = 228;
+        int pageSize = 48;
+        String query = view.directName.toLowerCase(Locale.ROOT);
+        var matches = players.stream().filter(peer -> peer.name().toLowerCase(Locale.ROOT).contains(query))
+                .sorted(Comparator.comparing((DirectRecipient peer) -> !peer.name().toLowerCase(Locale.ROOT).startsWith(query))
+                        .thenComparing(DirectRecipient::name, String.CASE_INSENSITIVE_ORDER).thenComparing(DirectRecipient::id)).toList();
+        int pages = Math.max(1, Math.ceilDiv(matches.size(), pageSize));
+        int page = Math.clamp(view.directPage, 0, pages - 1);
+        var visible = matches.subList(page * pageSize, Math.min(matches.size(), (page + 1) * pageSize));
+        int listHeight = Math.clamp(visible.size() * 18 - 4, 17, 103);
+        int footer = 45 + listHeight;
+        var root = UiNodes.node("root", PANEL).size(width, footer + 22)
+                .text(word(player, "Новый диалог", "New conversation")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("direct-surface", 0, 0, width, footer + 22),
+                        tool("direct-back", 7, 5, "‹", word(player, "Назад к чатам", "Back to conversations")),
+                        label("direct-title", word(player, "Игроки онлайн", "Players online"), 30, 8, 172, 10),
+                        search("direct-name", view.directName, 7, 24, 214, word(player, "Введи часть ника", "Enter any part of a name")));
+        var list = UiNodes.node("direct-list", SCROLL).at(7, 42).size(214, listHeight);
+        if (visible.isEmpty()) list.add(text("direct-empty", word(player, "Игроки не найдены", "No players found"), 214, 17));
+        for (DirectRecipient peer : visible) {
+            String key = "direct-player-" + peer.id();
+            list.add(UiNodes.node(key, ROW).size(214, 14).text(peer.name()).selected(false).action(action("direct-player"))
+                    .add(label(key + "-label", peer.name(), 1, 3, 206, 10)).build());
+        }
+        root.add(list.build());
+        if (!view.directStatus.isEmpty()) root.add(label("direct-status", view.directStatus, 7, footer, 214, 17));
+        else if (pages > 1) root.add(label("direct-count", (page + 1) + " / " + pages, 7, footer + 3, 96, 10));
+        if (page > 0) root.add(tool("direct-prev", 184, footer, "‹", word(player, "Назад по списку", "Previous players")));
+        if (page + 1 < pages) root.add(tool("direct-next", 204, footer, "›", word(player, "Дальше по списку", "Next players")));
+        return new UiDocument(MESSENGER, 33, root.build());
     }
 
     UiDocument card(Player player, List<String> slots, boolean nativeGrid) {
@@ -240,7 +393,7 @@ final class Dev38MessengerLayout {
         int width = Math.max(176, columns * 18);
         int height = grid.rows() * 18;
         var root = UiNodes.node("root", PANEL).size(width, height + 10)
-                .text(word(player, "ExpertChat · Снимок", "ExpertChat · Snapshot")).presentation(style(player));
+                .text(word(player, "ExpertChat · Снимок", "ExpertChat · Snapshot")).tooltip(FLAT_WINDOW).presentation(style(player));
         if (nativeGrid) {
             root.add(UiNodes.node("items", ITEM_GRID).size(width, height).itemGrid(grid).build());
         } else {
@@ -282,7 +435,7 @@ final class Dev38MessengerLayout {
         boolean blur = Boolean.parseBoolean(backend.preference(player, "blur", "true"));
         String accent = backend.preference(player, "accent", "#79DFFF");
         int color = accent.matches("#[0-9a-fA-F]{6}") ? Integer.parseInt(accent.substring(1), 16) : 0x79DFFF;
-        GlassMaterial glass = enabled ? new GlassMaterial(light ? 0xECF1F1FA : 0xD71C1930,
+        GlassMaterial glass = enabled ? new GlassMaterial(light ? 0xECF1F1FA : 0xE4131B2B,
                 0x88000000 | color, 45, blur, !reduced && blur, blur && level.equals("high") ? 2 : 0) : null;
         var base = light ? LIGHT : DARK;
         int foregroundAccent = light ? 0xFF000000 | (color & 0xFCFCFC) >>> 2 : 0xFF000000 | color;
@@ -301,13 +454,13 @@ final class Dev38MessengerLayout {
     private static UiDocument.Node choice(String key, String title, String selected, List<UiDocument.Option> options) {
         String valid = options.stream().filter(entry -> entry.value().equalsIgnoreCase(selected)).findFirst()
                 .orElse(options.getFirst()).value();
-        return UiNodes.node(key, DROPDOWN).size(292, 19).text(title).action(action(key)).choices(options, valid).build();
+        return UiNodes.node(key, DROPDOWN).size(242, 16).text(title).action(action(key)).choices(options, valid).build();
     }
 
     private static UiDocument.Option option(String id, String label) { return new UiDocument.Option(id, label, true); }
 
-    private static UiDocument.Node button(String key, int width, String label) {
-        return UiNodes.node(key, BUTTON).size(width, 18).text(label).action(action(key)).build();
+    private static UiDocument.Node label(String key, String title, int x, int y, int width, int height) {
+        return UiNodes.node(key, TEXT).at(x, y).size(width, height).text(title).build();
     }
 
     private static UiDocument.Node text(String key, String content, int width, int height) {

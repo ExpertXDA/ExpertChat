@@ -3,6 +3,7 @@ package ru.expertchat;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.Tag;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.minimessage.tag.standard.StandardTags;
@@ -72,6 +73,9 @@ final class ChatFormatting {
         if (author != null && config.settings().getBoolean("integrations.placeholderapi")) {
             template = placeholders(author, template, resolver);
         }
+        resolver.resolver(TagResolver.resolver("channel_suggest", (arguments, context) -> Tag.styling(style -> {
+            if (channel != null && !channel.symbol().isEmpty()) style.clickEvent(ClickEvent.suggestCommand(channel.symbol() + " "));
+        })));
         return TRUSTED.deserialize(legacyTags(template), resolver.build());
     }
 

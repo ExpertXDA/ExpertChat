@@ -11,6 +11,8 @@ import ru.expertchat.api.ExpertChatApi.Channel;
 import ru.expertchat.api.ExpertChatApi.Content;
 import ru.expertchat.api.ExpertChatApi.Scope;
 
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -32,6 +34,7 @@ record ChatConfig(ConfigurationSection settings, Map<String, Channel> channels, 
         ConfigurationSection channelRoot = requiredSection(channelFile, "channels");
         ConfigurationSection formatFile = read(dir, "formats.yml");
         Map<String, String> formats = strings(requiredSection(formatFile, "formats"));
+        useCurrentFactoryFormats(formats);
         for (String required : List.of("local", "global", "private", "system")) {
             if (!formats.containsKey(required)) {
                 throw new IllegalArgumentException("formats.yml: " + required);
@@ -96,6 +99,18 @@ record ChatConfig(ConfigurationSection settings, Map<String, Channel> channels, 
         return new ChatConfig(base, java.util.Collections.unmodifiableMap(channels), defaultChannel, globalChannel,
                 Map.copyOf(formats), formatFile.getString("nickname.hover", ""), formatFile.getString("nickname.suggest-command", ""),
                 List.copyOf(rules), Map.copyOf(strings(read(dir, "lang/" + locale + ".yml"))), Set.copyOf(direct));
+    }
+
+    private static void useCurrentFactoryFormats(Map<String, String> formats) throws java.io.IOException {
+        try (var source = ChatConfig.class.getResourceAsStream("/formats.yml")) {
+            var defaults = YamlConfiguration.loadConfiguration(new InputStreamReader(source, StandardCharsets.UTF_8));
+            String local = defaults.getString("formats.local");
+            String global = defaults.getString("formats.global");
+            formats.replace("local", "<green>[Л]</green> {prefix}{player}{suffix}<gray>: </gray>{message}", local);
+            formats.replace("global", "<aqua>[Г]</aqua> {prefix}{player}{suffix}<gray>: </gray>{message}", global);
+            formats.replace("local", local.replace("[L]", "[Локал]"), local);
+            formats.replace("global", global.replace("[G]", "[Глобал]"), global);
+        }
     }
 
     private static Set<Content> attachments(ConfigurationSection section, String key) {
