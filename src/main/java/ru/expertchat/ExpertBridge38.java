@@ -40,7 +40,8 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     static boolean compatible(Plugin candidate) {
         if (candidate == null || !candidate.isEnabled()) return false;
         String version = candidate.getPluginMeta().getVersion();
-        if (version.equals("3.0.0")) return true;
+        if (version.equals("3.0.0") || version.equals("4.0.0")
+                || version.matches("4\\.0\\.0-dev\\.[0-9]{1,4}")) return true;
         if (!version.matches("3\\.0\\.0-dev\\.[0-9]{1,4}")) return false;
         return Integer.parseInt(version.substring(version.lastIndexOf('.') + 1)) >= 38;
     }
