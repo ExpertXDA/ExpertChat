@@ -112,6 +112,33 @@ public final class CallService implements Listener, AutoCloseable {
         return !closed && settings.enabled() && voice.available();
     }
 
+    public record Participant(UUID id, String name, boolean organizer) {}
+
+    public record RoomView(UUID id, boolean group, boolean organizer, boolean invited, String inviter,
+                           List<Participant> participants) {
+        public RoomView { participants = List.copyOf(participants); }
+    }
+
+    public RoomView room(Player viewer) {
+        UUID id = viewer.getUniqueId();
+        ActiveCall call = byMember.get(id);
+        if (call == null) {
+            Invitation pending = byInvitee.get(id);
+            return new RoomView(null, pending != null && pending.group(), false, pending != null,
+                    pending == null ? "" : visibleName(viewer, pending.inviter), List.of());
+        }
+        var roster = call.members.keySet().stream().map(member -> {
+            Player player = online(member);
+            boolean visible = player != null && viewer.canSee(player);
+            return new Participant(visible ? member : null, visibleName(viewer, member), member.equals(call.organizer));
+        }).toList();
+        return new RoomView(call.id, call.kind == Kind.GROUP, id.equals(call.organizer), false, "", roster);
+    }
+
+    void panel(Player player) {
+        if (!policy.openPanel(player)) status(player);
+    }
+
     void startPersonal(Player sender, Player target) {
         if (!canStart(sender) || !canInvite(sender, target, false)) {
             return;

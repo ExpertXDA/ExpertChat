@@ -1,0 +1,225 @@
+package ru.expertchat.bridge;
+
+import dev.expertbridge.api.ActionId;
+import dev.expertbridge.api.Subscription;
+import dev.expertbridge.api.UiDocument;
+import dev.expertbridge.api.UiNodes;
+import dev.expertbridge.api.UiPlayerPortrait;
+import dev.expertbridge.api.Uis;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import ru.expertchat.voice.CallService;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+
+import static dev.expertbridge.api.UiDocument.Kind.*;
+
+/** Projects the live call and invitation state into the Bridge UI. CallService owns every action. */
+public final class CallPanel implements AutoCloseable {
+    private static final ActionId PAGE = action("room");
+    private static final int WIDTH = 218;
+    private final CallService calls;
+    private final Uis uis;
+    private final Uis.Owner owner;
+    private final Dev38Messenger messenger;
+    private final Function<UUID, String> voiceRoute;
+    private final Subscription actions;
+    private final Subscription closes;
+    private final Map<UUID, Window> windows = new HashMap<>();
+
+    private static final class Window {
+        UUID session;
+        CallService.RoomView room;
+        List<String> labels = List.of();
+        List<String> invitees = List.of();
+        boolean picker;
+        String search = "";
+    }
+
+    public CallPanel(CallService calls, Uis uis, Uis.Owner owner, Dev38Messenger messenger,
+                     Function<UUID, String> voiceRoute) {
+        this.calls = calls;
+        this.uis = uis;
+        this.messenger = messenger;
+        this.voiceRoute = voiceRoute;
+        this.owner = owner;
+        actions = owner.onAction(this::onAction);
+        closes = owner.onClose(event -> windows.computeIfPresent(event.player(),
+                (id, window) -> event.session().equals(window.session) ? null : window));
+    }
+
+    public boolean open(Player player) {
+        if (!calls.available() || !player.hasPermission("expertchat.call")) return false;
+        var peer = uis.capabilities(player.getUniqueId());
+        if (peer.isEmpty()) return false;
+        if (windows.containsKey(player.getUniqueId())) return true;
+        var window = new Window();
+        refreshView(player, window);
+        var document = document(player, window);
+        if (!peer.get().supports(document)) return false;
+        messenger.close(player);
+        try {
+            window.session = owner.open(player.getUniqueId(), document);
+        } catch (IllegalStateException unavailable) {
+            return false;
+        }
+        windows.put(player.getUniqueId(), window);
+        return true;
+    }
+
+    public void refresh() {
+        for (var id : List.copyOf(windows.keySet())) {
+            var window = windows.get(id);
+            var player = Bukkit.getPlayer(id);
+            if (window == null) continue;
+            if (player == null || !player.hasPermission("expertchat.call") || !calls.available()) {
+                windows.remove(id);
+                owner.close(id, window.session);
+            } else if (refreshView(player, window)) {
+                update(player, window);
+            }
+        }
+    }
+
+    private boolean refreshView(Player player, Window window) {
+        var room = calls.room(player);
+        var labels = room.participants().stream().map(member -> member.id() == null ? "" : voiceRoute.apply(member.id())).toList();
+        boolean wasPicking = window.picker;
+        if (window.picker && (room.invited() || room.id() != null && !room.group())) window.picker = false;
+        var invitees = window.picker ? candidates(player, room, window.search) : List.<String>of();
+        boolean changed = !room.equals(window.room) || !labels.equals(window.labels)
+                || !invitees.equals(window.invitees) || wasPicking != window.picker;
+        window.room = room;
+        window.labels = labels;
+        window.invitees = invitees;
+        return changed;
+    }
+
+    private static List<String> candidates(Player viewer, CallService.RoomView room, String search) {
+        var occupied = room.participants().stream().map(CallService.Participant::id).toList();
+        var query = search.toLowerCase(Locale.ROOT);
+        return Bukkit.getOnlinePlayers().stream().filter(player -> !player.equals(viewer) && viewer.canSee(player)
+                        && !occupied.contains(player.getUniqueId()))
+                .map(Player::getName).filter(name -> name.toLowerCase(Locale.ROOT).contains(query))
+                .sorted(String.CASE_INSENSITIVE_ORDER).limit(32).toList();
+    }
+
+    private void onAction(Uis.Action event) {
+        if (!PAGE.equals(event.template())) return;
+        var window = windows.get(event.player());
+        var player = Bukkit.getPlayer(event.player());
+        if (window == null || player == null || !window.session.equals(event.session()) || !player.hasPermission("expertchat.call")
+                || !owner.current(event.player(), event.session(), event.revision())) return;
+        var current = calls.room(player);
+        if (!current.equals(window.room)) {
+            refreshView(player, window);
+            update(player, window);
+            return;
+        }
+        switch (event.key()) {
+            case "chats" -> {
+                owner.close(event.player(), window.session);
+                messenger.open(player);
+                return;
+            }
+            case "group" -> command(player, "group");
+            case "accept" -> command(player, "accept");
+            case "decline" -> command(player, "decline");
+            case "leave" -> command(player, "leave");
+            case "end" -> command(player, "end");
+            case "start-direct", "invite" -> { window.picker = true; window.search = ""; }
+            case "back" -> { window.picker = false; window.search = ""; }
+            case "find" -> window.search = Dev38MessengerLayout.limit(event.value().strip(), 32);
+            default -> {
+                if (!window.picker || !event.key().startsWith("person-")) return;
+                var key = event.key().substring("person-".length());
+                var choice = window.invitees.stream().filter(name -> name.equalsIgnoreCase(key)).findFirst();
+                if (choice.isEmpty() || !candidates(player, current, window.search).contains(choice.get())) return;
+                command(player, (current.id() == null ? "player " : "invite ") + choice.get());
+                window.picker = false;
+                window.search = "";
+            }
+        }
+        refreshView(player, window);
+        update(player, window);
+    }
+
+    private static void command(Player player, String text) { player.performCommand("expertchat:call " + text); }
+
+    private void update(Player player, Window window) {
+        if (!owner.updateLive(player.getUniqueId(), window.session, document(player, window))) windows.remove(player.getUniqueId(), window);
+    }
+
+    private UiDocument document(Player player, Window window) {
+        var room = window.room;
+        int bodyHeight = window.picker ? 90 : Math.clamp(room.participants().size() * 29, 8, 87);
+        int height = bodyHeight + 44;
+        var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
+                .text(word(player, "Звонки", "Calls")).tooltip("bridge.window/flat/1").presentation(messenger.presentation(player));
+        var headline = room.id() == null
+                ? room.invited() ? word(player, "Входящий от ", "Incoming from ") + room.inviter()
+                : word(player, "Нет активного звонка", "No active call")
+                : room.group() ? word(player, "Групповой звонок", "Group call") + " · " + room.participants().size()
+                : word(player, "Личный звонок", "Direct call");
+        root.add(text("call-headline", headline, 8, 7, WIDTH - 82, 12), UiNodes.node("chats", BUTTON)
+                .at(WIDTH - 67, 5).size(59, 14).text(word(player, "Чаты", "Chats")).action(action("chats")).build());
+        if (window.picker) {
+            root.add(UiNodes.node("find", SEARCH).at(8, 24).size(WIDTH - 16, 14).text(window.search)
+                    .tooltip(word(player, "Ник или часть ника", "Player name")).action(action("find")).build());
+            var list = UiNodes.node("candidates", SCROLL).at(8, 42).size(WIDTH - 16, bodyHeight - 23);
+            if (window.invitees.isEmpty()) list.add(text("no-players", word(player, "Игроки не найдены", "No players found"), 0, 0, WIDTH - 22, 14));
+            for (var name : window.invitees) list.add(button("person-" + name.toLowerCase(Locale.ROOT), name, WIDTH - 22));
+            root.add(UiNodes.node("call-picker", PANEL).size(WIDTH, height).add(list.build()).build());
+        } else if (room.id() != null) {
+            var roster = UiNodes.node("roster", SCROLL).at(8, 22).size(WIDTH - 16, bodyHeight);
+            for (int index = 0; index < room.participants().size(); index++) {
+                var member = room.participants().get(index);
+                var row = UiNodes.node("participant-" + index, PANEL).size(WIDTH - 22, 26);
+                if (member.id() != null && member.name().matches("[A-Za-z0-9_]{1,16}")) {
+                    row.add(UiNodes.node("portrait-" + index, PLAYER_PORTRAIT).size(25, 25)
+                            .playerPortrait(new UiPlayerPortrait(member.id(), member.name())).build());
+                }
+                row.add(text("name-" + index, member.name() + (member.organizer() ? " ★" : ""), 32, 2, WIDTH - 59, 11));
+                String route = window.labels.get(index);
+                if (!route.isEmpty()) row.add(text("route-" + index, route, 32, 14, WIDTH - 59, 10));
+                roster.add(row.build());
+            }
+            root.add(UiNodes.node("call-roster", PANEL).size(WIDTH, height).add(roster.build()).build());
+        }
+        var controls = UiNodes.node("call-controls", ROW).at(8, height - 19).size(WIDTH - 16, 16);
+        if (window.picker) controls.add(button("back", word(player, "Назад", "Back"), 64));
+        else if (room.invited()) controls.add(button("accept", word(player, "Принять", "Accept"), 90),
+                button("decline", word(player, "Отклонить", "Decline"), 90));
+        else if (room.id() == null) controls.add(button("start-direct", word(player, "Позвонить", "Call a player"), 94),
+                button("group", word(player, "Создать группу", "Start group"), 102));
+        else {
+            if (room.group()) controls.add(button("invite", word(player, "Пригласить", "Invite"), 69));
+            controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
+            if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
+        }
+        return new UiDocument(PAGE, 33, root.add(controls.build()).build());
+    }
+
+    private static UiDocument.Node button(String id, String label, int width) {
+        return UiNodes.node(id, BUTTON).size(width, 15).text(label).action(action(id)).build();
+    }
+
+    private static UiDocument.Node text(String id, String label, int x, int y, int width, int height) {
+        return UiNodes.node(id, TEXT).at(x, y).size(width, height).text(label).build();
+    }
+
+    private static ActionId action(String id) { return Dev38Messenger.action("call/" + id); }
+    private static String word(Player player, String ru, String en) { return player.locale().getLanguage().equals("ru") ? ru : en; }
+
+    @Override public void close() {
+        actions.close();
+        closes.close();
+        windows.forEach((id, window) -> owner.close(id, window.session));
+        windows.clear();
+    }
+}

@@ -12,7 +12,7 @@ import java.util.Locale;
 final class CallCommand implements TabExecutor {
     private static final String PERMISSION = "expertchat.call";
     private static final String ADMIN_PERMISSION = "expertchat.call.admin";
-    private static final List<String> ACTIONS = List.of("group", "accept", "decline", "cancel", "invite", "leave", "end",
+    private static final List<String> ACTIONS = List.of("panel", "group", "accept", "decline", "cancel", "invite", "leave", "end",
             "kick", "transfer", "status", "help");
     private final CallService calls;
 
@@ -41,6 +41,7 @@ final class CallCommand implements TabExecutor {
             return true;
         }
         switch (action) {
+            case "panel" -> calls.panel(player);
             case "group" -> calls.startGroup(player);
             case "accept" -> calls.accept(player, argument);
             case "decline" -> calls.decline(player, argument);

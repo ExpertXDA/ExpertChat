@@ -223,6 +223,10 @@ public final class ExpertChatPlugin extends JavaPlugin {
             @Override public void dismiss(Player target, UUID invitation) {
                 if (bridge38 != null) bridge38.dismiss(target, invitation);
             }
+
+            @Override public boolean openPanel(Player viewer) {
+                return bridge38 != null && bridge38.openCallPanel(viewer);
+            }
         };
     }
 

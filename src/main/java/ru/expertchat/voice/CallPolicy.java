@@ -11,6 +11,8 @@ public interface CallPolicy {
 
     void record(CallHistoryEntry entry);
 
+    default boolean openPanel(Player viewer) { return false; }
+
     default boolean toast(Player target, UUID invitation, String title, String body,
                           String acceptLabel, String declineLabel, int ttlMillis) {
         return false;

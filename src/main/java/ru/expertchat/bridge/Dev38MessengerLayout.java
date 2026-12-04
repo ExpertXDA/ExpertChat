@@ -85,9 +85,12 @@ final class Dev38MessengerLayout {
     }
 
     private UiDocument.Node sidebar(Player player, Window view, List<Conversation> conversations, Conversation selected, int height) {
-        var actions = UiNodes.node("sidebar-actions", CANVAS).size(36, 16).canvas(new UiCanvas.Scene(List.of()))
+        boolean calls = backend.callsAvailable(player);
+        var actions = UiNodes.node("sidebar-actions", CANVAS).size(calls ? 94 : 36, 16).canvas(new UiCanvas.Scene(List.of()))
                 .add(tool("direct", 0, 0, "+", word(player, "Новый диалог", "New conversation")),
                         tool("settings", 19, 0, "⋯", word(player, "Настройки", "Settings")));
+        if (calls) actions.add(UiNodes.node("calls", BUTTON).at(40, 0).size(53, 14)
+                .text(word(player, "Звонки", "Calls")).action(action("calls")).build());
         var heading = UiNodes.node("sidebar-header", ROW).size(SIDEBAR, 16)
                 .add(text("chat-list-title", word(player, "Чаты", "Chats"), 48, 10), actions.build());
         var sidebar = UiNodes.node("sidebar", COLUMN).size(SIDEBAR, height).insets(2, 0, 5, 0, 4)
@@ -427,7 +430,7 @@ final class Dev38MessengerLayout {
                 .add(icons.toArray(UiDocument.Node[]::new)).build();
     }
 
-    private UiPresentation style(Player player) {
+    UiPresentation style(Player player) {
         boolean light = backend.preference(player, "theme", "dark").equals("light");
         boolean reduced = Boolean.parseBoolean(backend.preference(player, "reducedmotion", "false"));
         String level = backend.preference(player, "quality", "high");

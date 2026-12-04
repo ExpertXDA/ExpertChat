@@ -66,6 +66,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     public interface Backend {
+        default boolean callsAvailable(Player player) { return false; }
         List<Conversation> conversations(Player player);
 
         String selectedConversation(Player player);
@@ -166,6 +167,13 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         windows.put(id, window);
         openMedia(player, window, initial);
         return true;
+    }
+
+    public dev.expertbridge.api.UiPresentation presentation(Player player) { return layout.style(player); }
+
+    public void close(Player player) {
+        var window = windows.get(player.getUniqueId());
+        if (window != null) closeWindow(player.getUniqueId(), window);
     }
 
     public void invalidate() {
@@ -332,6 +340,9 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 }
                 case "history" -> historyAction(player, window, event);
                 case "settings" -> navigate(player, window, event.revision(), layout.settings(player));
+                case "calls" -> {
+                    if (backend.callsAvailable(player)) player.performCommand("expertchat:call panel");
+                }
                 case "direct" -> {
                     window.directName = "";
                     window.directStatus = "";

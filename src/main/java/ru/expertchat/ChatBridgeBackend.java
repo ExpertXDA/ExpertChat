@@ -11,6 +11,7 @@ import ru.expertchat.api.ExpertChatApi.Content;
 import ru.expertchat.api.ExpertChatApi.Scope;
 import ru.expertchat.bridge.Dev38Messenger;
 import ru.expertchat.media.MediaService;
+import ru.expertchat.voice.CallService;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -31,6 +32,7 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
             "showtyping", "gifautoplay", "showimages", "reducedmotion", "blur", "glass", "motion");
     private final ChatService chat;
     private final MediaService media;
+    private final CallService calls;
     private final Map<UUID, Typing> typing = new HashMap<>();
     private final Map<UUID, Long> versions = new LinkedHashMap<>(1024, 0.75f, true);
     private Consumer<String> activityChanged = ignored -> {};
@@ -38,9 +40,14 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
 
     private record Typing(String conversation, long until) {}
 
-    ChatBridgeBackend(ChatService chat, MediaService media) {
+    ChatBridgeBackend(ChatService chat, MediaService media, CallService calls) {
         this.chat = chat;
         this.media = media;
+        this.calls = calls;
+    }
+
+    @Override public boolean callsAvailable(Player player) {
+        return calls.available() && player.hasPermission("expertchat.call");
     }
 
     void onActivity(Consumer<String> listener) { activityChanged = listener; }

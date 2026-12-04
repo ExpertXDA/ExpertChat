@@ -52,7 +52,8 @@ final class BridgeVoiceProvider implements VoiceProvider {
     }
 
     @Override public boolean available() {
-        return plugin.getServer().getServicesManager().load(ExpertBridgeApi.class) == bridge && bridge.hasMultimedia();
+        return plugin.isEnabled() && plugin.getServer().getServicesManager().load(ExpertBridgeApi.class) == bridge
+                && bridge.hasMultimedia();
     }
 
     @Override public boolean canJoin(Player player) { return true; }

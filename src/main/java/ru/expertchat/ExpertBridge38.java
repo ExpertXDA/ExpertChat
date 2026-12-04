@@ -15,6 +15,7 @@ import org.bukkit.scheduler.BukkitTask;
 import ru.expertchat.bridge.Dev38ChatSurface;
 import ru.expertchat.bridge.Dev38Media;
 import ru.expertchat.bridge.Dev38Messenger;
+import ru.expertchat.bridge.CallPanel;
 import ru.expertchat.media.MediaService;
 import ru.expertchat.voice.CallService;
 
@@ -32,6 +33,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     private final Uis.Owner owner;
     private final ChatBridgeBackend backend;
     private final Dev38Messenger messenger;
+    private final CallPanel callPanel;
     private final Dev38ChatSurface surface;
     private final Dev38Media media;
     private final Map<UUID, MediaService.UiScope> composers = new HashMap<>();
@@ -66,7 +68,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         this.plugin = plugin;
         this.chat = chat;
         this.owner = owner;
-        this.backend = new ChatBridgeBackend(chat, mediaService);
+        this.backend = new ChatBridgeBackend(chat, mediaService, calls);
         this.media = new Dev38Media(mediaService);
         this.messenger = new Dev38Messenger(plugin, uis, owner, backend, media);
         this.surface = new Dev38ChatSurface(plugin, api, uis, owner, new Dev38ChatSurface.Backend() {
@@ -93,10 +95,36 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         });
         backend.onActivity(messenger::activityChanged);
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
-        activity = Bukkit.getScheduler().runTaskTimer(plugin, backend::expireActivity, 10L, 10L);
+        callPanel = new CallPanel(calls, uis, owner, messenger, voiceRoutes(api));
+        activity = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            backend.expireActivity();
+            callPanel.refresh();
+        }, 10L, 10L);
     }
 
     boolean open(Player player) { return messenger.open(player); }
+    dev.expertbridge.api.UiPresentation uiPresentation(Player player) { return messenger.presentation(player); }
+    boolean openCallPanel(Player player) { return callPanel.open(player); }
+
+    private static java.util.function.Function<UUID, String> voiceRoutes(ExpertBridgeApi api) {
+        try {
+            if (api.hasMultimedia()) {
+                var media = api.multimedia();
+                return id -> {
+                    var provider = media.capabilities(id).activeAudio();
+                    if (provider == null) return "";
+                    return switch (provider) {
+                        case NATIVE -> "ExpertBridge";
+                        case SIMPLE_VOICE_CHAT -> "Simple Voice Chat";
+                        case PLASMO_VOICE -> "Plasmo Voice";
+                    };
+                };
+            }
+        } catch (LinkageError olderBridge) {
+            // The optional 3.0.0 integration still exposes the SVC call controls.
+        }
+        return id -> "";
+    }
 
     void invalidate() {
         messenger.invalidate();
@@ -192,7 +220,8 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         composers.forEach(media::close);
         composers.clear();
         try {
-            messenger.close();
+            try { callPanel.close(); }
+            finally { messenger.close(); }
         } finally {
             try {
                 surface.close();
