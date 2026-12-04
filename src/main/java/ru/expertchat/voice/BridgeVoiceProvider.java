@@ -7,6 +7,7 @@ import dev.expertbridge.api.Multimedia.Category;
 import dev.expertbridge.api.Multimedia.Channel;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Policy;
+import dev.expertbridge.api.Multimedia.Provider;
 import dev.expertbridge.api.Multimedia.Routing;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,6 +67,12 @@ final class BridgeVoiceProvider implements VoiceProvider {
             return new Room(room.audio(), null);
         });
         video = enabled;
+    }
+
+    @Override public UUID nativeAudioChannel(UUID player) {
+        var room = rooms.get(memberships.get(player));
+        return room != null && available() && service.capabilities(player).activeAudio() == Provider.NATIVE
+                ? room.audio().id() : null;
     }
 
     @Override public UUID videoChannel(UUID player) {

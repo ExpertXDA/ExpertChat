@@ -7,6 +7,7 @@ import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiNodes;
 import dev.expertbridge.api.UiLiveVideo;
 import dev.expertbridge.api.UiPlayerPortrait;
+import dev.expertbridge.api.UiVoiceParticipant;
 import dev.expertbridge.api.Uis;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -47,6 +48,7 @@ public final class CallPanel implements AutoCloseable {
         boolean viewingVideo;
         boolean canFloatVideo;
         UUID videoChannel;
+        UUID nativeAudioChannel;
         String search = "";
     }
 
@@ -103,6 +105,11 @@ public final class CallPanel implements AutoCloseable {
                 .filter(peer -> peer.schema() >= 34
                         && peer.components().getOrDefault(UiDocument.Surface.WINDOW, Set.of()).contains(LIVE_VIDEO))
                 .map(peer -> calls.videoChannel(player)).orElse(null);
+        var audio = capabilities.filter(peer -> peer.schema() >= 36
+                        && peer.components().getOrDefault(UiDocument.Surface.WINDOW, Set.of()).contains(VOICE_PARTICIPANT))
+                .map(peer -> calls.nativeAudioChannel(player)).orElse(null);
+        boolean audioChanged = !Objects.equals(window.nativeAudioChannel, audio);
+        window.nativeAudioChannel = audio;
         boolean videoChanged = !Objects.equals(window.videoChannel, video);
         if (videoChanged) window.viewingVideo = false;
         window.videoChannel = video;
@@ -110,7 +117,7 @@ public final class CallPanel implements AutoCloseable {
         boolean wasPicking = window.picker;
         if (window.picker && (room.invited() || room.id() != null && (!room.group() || !room.organizer()))) window.picker = false;
         var invitees = window.picker ? candidates(player, room, window.search) : List.<String>of();
-        boolean changed = videoChanged || !room.equals(window.room) || !labels.equals(window.labels)
+        boolean changed = audioChanged || videoChanged || !room.equals(window.room) || !labels.equals(window.labels)
                 || !invitees.equals(window.invitees) || wasPicking != window.picker;
         window.room = room;
         window.labels = labels;
@@ -233,8 +240,14 @@ public final class CallPanel implements AutoCloseable {
                             .playerPortrait(new UiPlayerPortrait(member.id(), member.name())).build());
                 }
                 row.add(text("name-" + index, member.name() + (member.organizer() ? " ★" : ""), 32, 2, WIDTH - 59, 11));
+                boolean localVolume = window.nativeAudioChannel != null && member.id() != null
+                        && !member.id().equals(player.getUniqueId());
                 String route = window.labels.get(index);
-                if (!route.isEmpty()) row.add(text("route-" + index, route, 32, 14, WIDTH - 59, 10));
+                if (!route.isEmpty()) row.add(text("route-" + index, route, 32, 14, localVolume ? 86 : WIDTH - 59, 10));
+                if (localVolume) row.add(UiNodes.node("voice-" + member.id(), VOICE_PARTICIPANT)
+                        .at(122, 12).size(73, 14).text(member.name())
+                        .tooltip(word(player, "Громкость только для тебя", "Volume on your client"))
+                        .voiceParticipant(new UiVoiceParticipant(window.nativeAudioChannel, member.id())).build());
                 roster.add(row.build());
             }
             root.add(UiNodes.node("call-roster", PANEL).size(WIDTH, height).add(roster.build()).build());
@@ -248,7 +261,8 @@ public final class CallPanel implements AutoCloseable {
             controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
             if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
         }
-        return new UiDocument(PAGE, showVideo ? (window.canFloatVideo ? 35 : 34) : 33, root.add(controls.build()).build());
+        int schema = window.nativeAudioChannel != null ? 36 : showVideo ? (window.canFloatVideo ? 35 : 34) : 33;
+        return new UiDocument(PAGE, schema, root.add(controls.build()).build());
     }
 
     private UiDocument idleDocument(Player player) {

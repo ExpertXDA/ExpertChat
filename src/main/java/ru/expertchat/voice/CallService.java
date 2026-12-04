@@ -135,6 +135,10 @@ public final class CallService implements Listener, AutoCloseable {
         return new RoomView(call.id, call.kind == Kind.GROUP, id.equals(call.organizer), false, "", roster);
     }
 
+    public UUID nativeAudioChannel(Player player) {
+        return voice.nativeAudioChannel(player.getUniqueId());
+    }
+
     public UUID videoChannel(Player player) {
         return voice.videoChannel(player.getUniqueId());
     }

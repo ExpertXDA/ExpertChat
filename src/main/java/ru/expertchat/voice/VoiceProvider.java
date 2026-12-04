@@ -21,6 +21,7 @@ interface VoiceProvider extends AutoCloseable {
     default boolean canJoin(Player player) { return player.hasPermission("voicechat.groups"); }
     default void video(boolean enabled) { }
     default UUID videoChannel(UUID player) { return null; }
+    default UUID nativeAudioChannel(UUID player) { return null; }
     default void proximity(double radius) { }
     default void returnToProximity(Player player, boolean canSpeak) { }
     default void tick(java.util.function.Predicate<Player> canSpeak) { }

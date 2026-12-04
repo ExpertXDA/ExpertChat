@@ -12,6 +12,8 @@ With a schema 34 Bridge client, select **Video** in your call to watch a shared 
 
 In UI schema 35, closing the call panel or switching to **Chats** leaves the video playing in a small window. **Leave** and **End call** remove it. Use **Hide** while watching inside the call or close the overlay in **Audio and video**.
 
+With a schema 36 client receiving voice through Bridge, the call roster shows activity and the local playback level beside each other participant. The meter responds to that player’s received voice. The slider changes your playback and works across Bridge calls and proximity voice. SVC and Plasmo listeners use their own client controls.
+
 ## Without ExpertBridge 4
 
 In `auto` mode, ExpertChat can fall back to Simple Voice Chat. Install the SVC server plugin and make sure participants have a compatible client. Set `enable_groups=true` in `plugins/voicechat/voicechat-server.properties`, grant `voicechat.groups` and `expertchat.call`, and open the configured UDP port. The default SVC port is `24454/udp`. [Simple Voice Chat documentation](https://modrepo.de/minecraft/voicechat/wiki)
