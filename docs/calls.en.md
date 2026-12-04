@@ -8,6 +8,8 @@ Install ExpertBridge 4 on Paper or Leaf 1.21.11 and leave `provider: auto` in `p
 
 Use the **Calls** button in the messenger or `/call panel` on a Bridge client to start a group, search for people to invite, or see the roster and active voice providers. `bridge-proximity` enables managed spatial voice as a separate feature. Participants leave that spatial channel while in a private call. `bridge-video` grants video access to compatible clients. The camera and screen picker is in the Bridge audio and video settings. A player authorizes capture on their own client.
 
+With a schema 34 Bridge client, select **Video** in your call to watch a shared camera or window. **Hide** closes the viewer and keeps the call connected. To start or stop sharing, use the Bridge audio and video settings.
+
 ## Without ExpertBridge 4
 
 In `auto` mode, ExpertChat can fall back to Simple Voice Chat. Install the SVC server plugin and make sure participants have a compatible client. Set `enable_groups=true` in `plugins/voicechat/voicechat-server.properties`, grant `voicechat.groups` and `expertchat.call`, and open the configured UDP port. The default SVC port is `24454/udp`. [Simple Voice Chat documentation](https://modrepo.de/minecraft/voicechat/wiki)

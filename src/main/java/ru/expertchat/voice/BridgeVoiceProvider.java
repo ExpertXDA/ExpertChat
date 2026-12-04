@@ -65,6 +65,12 @@ final class BridgeVoiceProvider implements VoiceProvider {
         video = enabled;
     }
 
+    @Override public UUID videoChannel(UUID player) {
+        var room = rooms.get(memberships.get(player));
+        return room == null || room.video() == null || !available() || !service.capabilities(player).video()
+                ? null : room.video().id();
+    }
+
     @Override public void proximity(double radius) {
         if (radius == proximityRadius) return;
         if (proximity != null) proximity.close();
@@ -74,7 +80,9 @@ final class BridgeVoiceProvider implements VoiceProvider {
     }
 
     @Override public void tick(java.util.function.Predicate<Player> canSpeak) {
-        if (!available() || proximityRadius <= 0) return;
+        if (!available()) return;
+        if (video) memberships.forEach(this::updateVideoAccess);
+        if (proximityRadius <= 0) return;
         var candidates = plugin.getServer().getOnlinePlayers().stream()
                 .filter(player -> !memberships.containsKey(player.getUniqueId()))
                 .filter(player -> !service.capabilities(player.getUniqueId()).availableAudio().isEmpty())
@@ -140,13 +148,19 @@ final class BridgeVoiceProvider implements VoiceProvider {
         removeFromProximity(player);
         room.audio().access(player, Access.BOTH);
         try {
-            if (room.video() != null && service.capabilities(player).video()) room.video().access(player, Access.BOTH);
+            updateVideoAccess(player, roomId);
             memberships.put(player, roomId);
             return true;
         } catch (RuntimeException failure) {
             room.audio().access(player, Access.NONE);
             throw failure;
         }
+    }
+
+    private void updateVideoAccess(UUID player, UUID roomId) {
+        var room = rooms.get(roomId);
+        if (room != null && room.video() != null)
+            room.video().access(player, service.capabilities(player).video() ? Access.BOTH : Access.NONE);
     }
 
     @Override public void revoke(UUID player, UUID roomId) {
