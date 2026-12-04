@@ -69,7 +69,7 @@ public final class CallService implements Listener, AutoCloseable {
         VoiceProvider provider = null;
         if (!"simple-voice-chat".equalsIgnoreCase(selection) && !"disabled".equalsIgnoreCase(selection)) {
             try {
-                provider = BridgeVoiceProvider.find(plugin);
+                provider = BridgeVoiceProvider.find(plugin, policy);
             } catch (LinkageError | RuntimeException error) {
                 plugin.getLogger().log(Level.FINE, "ExpertBridge Multimedia API unavailable", error);
             }

@@ -2,12 +2,14 @@ package ru.expertchat.voice;
 
 import org.bukkit.entity.Player;
 
+import java.util.Set;
 import java.util.UUID;
 
 public interface CallPolicy {
     boolean muted(Player player, boolean includeFullMute);
 
     default boolean proximityMuted(Player player) { return false; }
+    default Set<UUID> ignoredSpeakers(UUID player) { return Set.of(); }
 
     boolean accepts(Player target, Player inviter, boolean group);
 

@@ -208,6 +208,11 @@ public final class ExpertChatPlugin extends JavaPlugin {
                 return !chat.loaded(player) || chat.restricted(player, Restriction.PROXIMITY_MUTE);
             }
 
+            @Override public java.util.Set<UUID> ignoredSpeakers(UUID listener) {
+                var player = getServer().getPlayer(listener);
+                return player == null ? java.util.Set.of() : chat.preferences(player).ignored();
+            }
+
             @Override public boolean accepts(Player target, Player inviter, boolean group) {
                 return chat.loaded(target) && chat.visible(target, inviter) && !chat.ignores(target, inviter.getUniqueId())
                         && !chat.ignores(inviter, target.getUniqueId())

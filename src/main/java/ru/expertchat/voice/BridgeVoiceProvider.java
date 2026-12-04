@@ -10,6 +10,7 @@ import dev.expertbridge.api.Multimedia.Policy;
 import dev.expertbridge.api.Multimedia.Routing;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -30,23 +31,25 @@ final class BridgeVoiceProvider implements VoiceProvider {
     private final JavaPlugin plugin;
     private final ExpertBridgeApi bridge;
     private final Multimedia service;
+    private final CallPolicy callPolicy;
     private final Map<UUID, Room> rooms = new HashMap<>();
     private final Map<UUID, UUID> memberships = new HashMap<>();
     private Multimedia.Owner owner;
     private boolean video;
     private double proximityRadius;
     private Channel proximity;
-    private final Map<UUID, Access> nearby = new HashMap<>();
+    private final Set<UUID> nearby = new HashSet<>();
 
-    static VoiceProvider find(JavaPlugin plugin) {
+    static VoiceProvider find(JavaPlugin plugin, CallPolicy callPolicy) {
         if (!plugin.getServer().getPluginManager().isPluginEnabled("ExpertBridge")) return null;
         var bridge = plugin.getServer().getServicesManager().load(ExpertBridgeApi.class);
         if (bridge == null || !bridge.hasMultimedia()) return null;
-        return new BridgeVoiceProvider(plugin, bridge);
+        return new BridgeVoiceProvider(plugin, bridge, callPolicy);
     }
 
-    private BridgeVoiceProvider(JavaPlugin plugin, ExpertBridgeApi bridge) {
+    private BridgeVoiceProvider(JavaPlugin plugin, ExpertBridgeApi bridge, CallPolicy callPolicy) {
         this.plugin = plugin;
+        this.callPolicy = callPolicy;
         this.bridge = bridge;
         service = bridge.multimedia();
     }
@@ -81,7 +84,10 @@ final class BridgeVoiceProvider implements VoiceProvider {
 
     @Override public void tick(java.util.function.Predicate<Player> canSpeak) {
         if (!available()) return;
-        if (video) memberships.forEach(this::updateVideoAccess);
+        memberships.forEach((player, roomId) -> {
+            rooms.get(roomId).audio().access(player, Access.BOTH, callPolicy.ignoredSpeakers(player));
+            if (video) updateVideoAccess(player, roomId);
+        });
         if (proximityRadius <= 0) return;
         var candidates = plugin.getServer().getOnlinePlayers().stream()
                 .filter(player -> !memberships.containsKey(player.getUniqueId()))
@@ -96,7 +102,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         }
         var active = new java.util.HashSet<UUID>();
         for (var player : candidates) active.add(player.getUniqueId());
-        for (var id : Set.copyOf(nearby.keySet())) if (!active.contains(id)) removeFromProximity(id);
+        for (var id : Set.copyOf(nearby)) if (!active.contains(id)) removeFromProximity(id);
         for (var player : candidates) grantProximity(player.getUniqueId(), canSpeak.test(player));
     }
 
@@ -112,15 +118,12 @@ final class BridgeVoiceProvider implements VoiceProvider {
         if (owner == null) owner = service.owner(plugin.getName());
         if (proximity == null)
             proximity = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, proximityRadius, 1));
-        var access = new Access(canSpeak, true);
-        if (!access.equals(nearby.get(id))) {
-            proximity.access(id, access);
-            nearby.put(id, access);
-        }
+        proximity.access(id, new Access(canSpeak, true), callPolicy.ignoredSpeakers(id));
+        nearby.add(id);
     }
 
     private void removeFromProximity(UUID id) {
-        if (nearby.remove(id) != null && proximity != null) proximity.access(id, Access.NONE);
+        if (nearby.remove(id) && proximity != null) proximity.access(id, Access.NONE);
     }
 
     @Override public VoiceState state(UUID player) {
@@ -146,7 +149,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         var room = rooms.get(roomId);
         if (room == null || !state(player).connected() || memberships.containsKey(player)) return false;
         removeFromProximity(player);
-        room.audio().access(player, Access.BOTH);
+        room.audio().access(player, Access.BOTH, callPolicy.ignoredSpeakers(player));
         try {
             updateVideoAccess(player, roomId);
             memberships.put(player, roomId);

@@ -37,4 +37,6 @@ Group management requires the organizer role. The admin commands require `expert
 
 Local mute controls sending from the microphone and preserves listening. `/expertchat mute <player> CALL_MUTE <duration> <reason>` removes a player from managed calls and prevents them from joining again. `PROXIMITY_MUTE` blocks sending in ExpertChat proximity voice and preserves listening and call access. Use `/expertchat unmute` with the restriction name to revoke it. `full-mute-includes-calls` applies `MUTE` to calls.
 
+`/ecignore <player>` also filters that player's audio for you in Bridge-managed calls and proximity voice. Other listeners keep hearing the player. Run the same command again to restore their audio.
+
 The history stores participants, times and invitation outcomes. Back up the database before upgrading. When rolling back to a build that predates `PROXIMITY_MUTE` and `MUSIC_MUTE`, restore a compatible database snapshot.

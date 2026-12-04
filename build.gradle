@@ -32,11 +32,9 @@ configurations {
 
 def bridgeVersion = '4.0.0-dev.1'
 def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
-def localBridgeBundle = new File(System.getProperty('user.home'),
-        "codex-work/expertbridge-4-media/dist-dev1/ExpertBridge-${bridgeVersion}-binary.zip")
 def bridgeApiFile = providers.gradleProperty('expertBridgeApi')
         .orElse(providers.environmentVariable('EXPERTBRIDGE_API_JAR'))
-def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it) }.orElse(providers.provider { localBridgeBundle })
+def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it) }
 def verifiedBridgeApi = layout.buildDirectory.file("sdk/${bridgeApiName}")
 def prepareBridgeApi = tasks.register('prepareBridgeApi') {
     inputs.file(bridgeApiFile.map { file(it) }.orElse(bridgeBundle)).optional()
@@ -48,8 +46,8 @@ def prepareBridgeApi = tasks.register('prepareBridgeApi') {
         if (bridgeApiFile.isPresent()) {
             api = file(bridgeApiFile.get()).bytes
         } else {
-            File bundle = bridgeBundle.get()
-            if (!bundle.isFile()) {
+            File bundle = bridgeBundle.orNull
+            if (bundle == null || !bundle.isFile()) {
                 throw new GradleException("ExpertBridge ${bridgeVersion} SDK missing. Set -PexpertBridgeApi=<api jar> or -PexpertBridgeBundle=<binary zip>.")
             }
             new java.util.zip.ZipFile(bundle).withCloseable { zip ->
@@ -61,7 +59,7 @@ def prepareBridgeApi = tasks.register('prepareBridgeApi') {
             }
         }
         String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance('SHA-256').digest(api))
-        if (sha != '842da5b8d3fe63ac5af650ff8ccf5504ceb83ba8b744a4f191b7463cedd126fd') {
+        if (sha != 'debd200a4c11e23dd67b6a4a7e99db3c5b6311e0ac30e62e7f9f04e4f9b66d0d') {
             throw new GradleException("Wrong ExpertBridge ${bridgeVersion} API SHA-256: ${sha}")
         }
         target.bytes = api

@@ -274,9 +274,11 @@ final class ChatService implements ExpertChatApi, Listener {
         Session session = session(player);
         session.preferences = session.preferences.toggleIgnore(other);
         boolean ignoring = session.preferences.ignored().contains(other);
+        if (plugin instanceof ExpertChatPlugin chatPlugin) chatPlugin.recheckCalls();
         finish(storage.ignore(player.getUniqueId(), other, ignoring), result -> config.tell(player, ignoring ? "ignored" : "unignored", name), () -> {
             if (session(player) == session && session.preferences.ignored().contains(other) == ignoring) {
                 session.preferences = session.preferences.toggleIgnore(other);
+                if (plugin instanceof ExpertChatPlugin chatPlugin) chatPlugin.recheckCalls();
             }
             config.tell(player, "unavailable");
         });
