@@ -2,6 +2,7 @@ package ru.expertchat.bridge;
 
 import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.Subscription;
+import dev.expertbridge.api.UiCanvas;
 import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiNodes;
 import dev.expertbridge.api.UiLiveVideo;
@@ -26,6 +27,8 @@ import static dev.expertbridge.api.UiDocument.Kind.*;
 public final class CallPanel implements AutoCloseable {
     private static final ActionId PAGE = action("room");
     private static final int WIDTH = 218;
+    private static final int IDLE_WIDTH = 186;
+    private static final String COMPACT_WINDOW = "bridge.window/flat/compact/1";
     private final CallService calls;
     private final Uis uis;
     private final Uis.Owner owner;
@@ -178,15 +181,21 @@ public final class CallPanel implements AutoCloseable {
 
     private UiDocument document(Player player, Window window) {
         var room = window.room;
-        int bodyHeight = window.picker ? 90 : Math.clamp(room.participants().size() * 29, 8, 87);
+        if (room.id() == null && !room.invited() && !window.picker) return idleDocument(player);
+        int bodyHeight = Math.clamp(room.participants().size() * 29, 8, 87);
+        if (window.picker) {
+            int eligible = window.search.isEmpty() ? window.invitees.size() : candidates(player, room, "").size();
+            bodyHeight = Math.clamp(23 + eligible * 19, 42, 90);
+        }
         boolean showVideo = !window.picker && window.viewingVideo && window.videoChannel != null;
         if (showVideo) bodyHeight = Math.min(bodyHeight, 58);
         int height = bodyHeight + 44 + (showVideo ? 96 : 0);
         var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
-                .text(word(player, "Звонки", "Calls")).tooltip("bridge.window/flat/1").presentation(messenger.presentation(player));
+                .text(word(player, "Звонки", "Calls")).tooltip(window.picker ? COMPACT_WINDOW : "bridge.window/flat/1")
+                .presentation(messenger.presentation(player));
         var headline = room.id() == null
-                ? room.invited() ? word(player, "Входящий от ", "Incoming from ") + room.inviter()
-                : word(player, "Нет активного звонка", "No active call")
+                ? window.picker ? word(player, "Кому позвонить", "Choose a player")
+                : word(player, "Входящий от ", "Incoming from ") + room.inviter()
                 : room.group() ? word(player, "Групповой звонок", "Group call") + " · " + room.participants().size()
                 : word(player, "Личный звонок", "Direct call");
         boolean canWatch = !window.picker && window.videoChannel != null;
@@ -208,7 +217,11 @@ public final class CallPanel implements AutoCloseable {
                     .tooltip(word(player, "Ник или часть ника", "Player name")).action(action("find")).build());
             var list = UiNodes.node("candidates", SCROLL).at(8, 42).size(WIDTH - 16, bodyHeight - 23);
             if (window.invitees.isEmpty()) list.add(text("no-players", word(player, "Игроки не найдены", "No players found"), 0, 0, WIDTH - 22, 14));
-            for (var name : window.invitees) list.add(button("person-" + name.toLowerCase(Locale.ROOT), name, WIDTH - 22));
+            for (var name : window.invitees) {
+                String key = "person-" + name.toLowerCase(Locale.ROOT);
+                list.add(UiNodes.node(key, ROW).size(WIDTH - 22, 15).text(name).selected(false).action(action(key))
+                        .add(text(key + "-name", name, 2, 0, WIDTH - 32, 12)).build());
+            }
             root.add(UiNodes.node("call-picker", PANEL).size(WIDTH, height).add(list.build()).build());
         } else if (room.id() != null) {
             var roster = UiNodes.node("roster", SCROLL).at(8, 22).size(WIDTH - 16, bodyHeight);
@@ -230,14 +243,35 @@ public final class CallPanel implements AutoCloseable {
         if (window.picker) controls.add(button("back", word(player, "Назад", "Back"), 64));
         else if (room.invited()) controls.add(button("accept", word(player, "Принять", "Accept"), 90),
                 button("decline", word(player, "Отклонить", "Decline"), 90));
-        else if (room.id() == null) controls.add(button("start-direct", word(player, "Позвонить", "Call a player"), 94),
-                button("group", word(player, "Создать группу", "Start group"), 102));
         else {
             if (room.group() && room.organizer()) controls.add(button("invite", word(player, "Пригласить", "Invite"), 69));
             controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
             if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
         }
         return new UiDocument(PAGE, showVideo ? (window.canFloatVideo ? 35 : 34) : 33, root.add(controls.build()).build());
+    }
+
+    private UiDocument idleDocument(Player player) {
+        var style = messenger.presentation(player);
+        var handset = new UiCanvas.Mark("handset", UiCanvas.Shape.PATH, List.of(
+                new UiCanvas.Point(.29, .15), new UiCanvas.Point(.17, .23), new UiCanvas.Point(.20, .41),
+                new UiCanvas.Point(.36, .64), new UiCanvas.Point(.58, .81), new UiCanvas.Point(.76, .83),
+                new UiCanvas.Point(.85, .70), new UiCanvas.Point(.69, .57), new UiCanvas.Point(.58, .66),
+                new UiCanvas.Point(.39, .47), new UiCanvas.Point(.45, .35), new UiCanvas.Point(.29, .15)
+        ), 0, .096, style.theme().interactive(), UiCanvas.Motion.STILL);
+        var root = UiNodes.node("call-root", PANEL).size(IDLE_WIDTH, 41)
+                .text(word(player, "Звонки", "Calls")).tooltip(COMPACT_WINDOW).presentation(style);
+        root.add(
+                UiNodes.node("call-icon", CANVAS).at(4, 0).size(15, 15)
+                        .canvas(new UiCanvas.Scene(List.of(handset))).build(),
+                text("call-headline", word(player, "Нет активного звонка", "No active call"), 24, 3, 111, 12),
+                UiNodes.node("chats", BUTTON).at(139, 0).size(43, 15)
+                        .text(word(player, "‹ Чаты", "‹ Chats")).action(action("chats")).build(),
+                UiNodes.node("start-direct", BUTTON).at(4, 21).size(86, 17).buttonState(true)
+                        .text(word(player, "Позвонить", "Call a player")).action(action("start-direct")).build(),
+                UiNodes.node("group", BUTTON).at(96, 21).size(86, 17)
+                        .text(word(player, "Создать группу", "Start group")).action(action("group")).build());
+        return new UiDocument(PAGE, 33, root.build());
     }
 
     private static UiDocument.Node button(String id, String label, int width) {
