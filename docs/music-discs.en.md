@@ -11,3 +11,5 @@ Moderators can apply `MUSIC_MUTE` with `/expertchat mute <player> MUSIC_MUTE <du
 Insert a custom disc in a jukebox. Use `/musicdisc player` while looking at the block, or sneak and interact with an empty hand. The panel displays the current title, artist, time and queue on a compatible Bridge client. A normal interaction ejects the disc. Use `expertchat.music.use` to insert a disc, pause, resume or eject it. You can also pause or resume by sneaking and interacting when the panel is unavailable.
 
 With `expertchat.music.manage`, adjust the jukebox volume or add the disc held in either hand to its queue. A queue holds up to eight tracks and belongs to that jukebox session. Removing the inserted disc, breaking the block or unloading its chunk ends playback and clears the queue. Each listener uses their currently selected voice client.
+
+After the chunk reloads, the disc stays in the jukebox. Sneak and interact with it to start the disc from the beginning with an empty queue.
