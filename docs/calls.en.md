@@ -1,0 +1,36 @@
+# Calls
+
+[English](calls.en.md) | [Русский](calls.md)
+
+## ExpertBridge 4
+
+Install ExpertBridge 4 on Paper or Leaf 1.21.11 and leave `provider: auto` in `plugins/ExpertChat/calls.yml`. Bridge, Simple Voice Chat and Plasmo Voice clients can join the same call. The official SVC and Plasmo server plugins are optional when you enable Bridge's compatibility listeners. Players control their microphones and volume in their own voice client. The Bridge client asks for microphone access for the current connection.
+
+Use the **Calls** button in the messenger or `/call panel` on a Bridge client to start a group, search for people to invite, or see the roster and active voice providers. `bridge-proximity` enables managed spatial voice as a separate feature. Participants leave that spatial channel while in a private call. `bridge-video` grants video access to compatible clients. The camera and screen picker is in the Bridge audio and video settings. A player authorizes capture on their own client.
+
+## Without ExpertBridge 4
+
+In `auto` mode, ExpertChat can fall back to Simple Voice Chat. Install the SVC server plugin and make sure participants have a compatible client. Set `enable_groups=true` in `plugins/voicechat/voicechat-server.properties`, grant `voicechat.groups` and `expertchat.call`, and open the configured UDP port. The default SVC port is `24454/udp`. [Simple Voice Chat documentation](https://modrepo.de/minecraft/voicechat/wiki)
+
+Participants join an isolated SVC group for the duration of the call. On exit, ExpertChat checks the previous group and current permissions. A player who switched to another group inside SVC keeps that selection.
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `/call <player>`, `/call player <player>` | Call one player |
+| `/call accept`, `/call decline` | Respond to an invitation |
+| `/call cancel [player]` | Cancel an outgoing invitation |
+| `/call group`, `/call invite <player>` | Start a group or invite someone |
+| `/call leave`, `/call end` | Leave or end the call |
+| `/call kick <player>`, `/call transfer <player>` | Remove a participant or transfer organizer rights |
+| `/call status` | See the roster and elapsed time |
+| `/call admin status`, `/call admin end <player>` | Check the voice integration or end a call as a server moderator |
+
+Group management requires the organizer role. The admin commands require `expertchat.call.admin`. Use `/expertchat:call` if another plugin owns `/call`.
+
+## Moderation and history
+
+Local mute controls sending from the microphone and preserves listening. `/expertchat mute <player> CALL_MUTE <duration> <reason>` removes a player from managed calls and prevents them from joining again. `PROXIMITY_MUTE` blocks sending in ExpertChat proximity voice and preserves listening and call access. Use `/expertchat unmute` with the restriction name to revoke it. `full-mute-includes-calls` applies `MUTE` to calls.
+
+The history stores participants, times and invitation outcomes. Back up the database before upgrading. When rolling back to a build that predates `PROXIMITY_MUTE` and `MUSIC_MUTE`, restore a compatible database snapshot.
