@@ -85,7 +85,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
     @Override public void tick(java.util.function.Predicate<Player> canSpeak) {
         if (!available()) return;
         memberships.forEach((player, roomId) -> {
-            rooms.get(roomId).audio().access(player, Access.BOTH, callPolicy.ignoredSpeakers(player));
+            rooms.get(roomId).audio().access(player, Access.BOTH, callPolicy.ignoredPublishers(player));
             if (video) updateVideoAccess(player, roomId);
         });
         if (proximityRadius <= 0) return;
@@ -118,7 +118,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         if (owner == null) owner = service.owner(plugin.getName());
         if (proximity == null)
             proximity = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, proximityRadius, 1));
-        proximity.access(id, new Access(canSpeak, true), callPolicy.ignoredSpeakers(id));
+        proximity.access(id, new Access(canSpeak, true), callPolicy.ignoredPublishers(id));
         nearby.add(id);
     }
 
@@ -149,7 +149,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         var room = rooms.get(roomId);
         if (room == null || !state(player).connected() || memberships.containsKey(player)) return false;
         removeFromProximity(player);
-        room.audio().access(player, Access.BOTH, callPolicy.ignoredSpeakers(player));
+        room.audio().access(player, Access.BOTH, callPolicy.ignoredPublishers(player));
         try {
             updateVideoAccess(player, roomId);
             memberships.put(player, roomId);
@@ -163,7 +163,8 @@ final class BridgeVoiceProvider implements VoiceProvider {
     private void updateVideoAccess(UUID player, UUID roomId) {
         var room = rooms.get(roomId);
         if (room != null && room.video() != null)
-            room.video().access(player, service.capabilities(player).video() ? Access.BOTH : Access.NONE);
+            room.video().access(player, service.capabilities(player).video() ? Access.BOTH : Access.NONE,
+                    callPolicy.ignoredPublishers(player));
     }
 
     @Override public void revoke(UUID player, UUID roomId) {
