@@ -86,16 +86,28 @@ final class BridgeVoiceProvider implements VoiceProvider {
             releaseIdleOwner();
             return;
         }
-        if (owner == null) owner = service.owner(plugin.getName());
-        if (proximity == null)
-            proximity = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, proximityRadius, 1));
         var active = new java.util.HashSet<UUID>();
         for (var player : candidates) active.add(player.getUniqueId());
         for (var id : Set.copyOf(nearby.keySet())) if (!active.contains(id)) removeFromProximity(id);
-        for (var player : candidates) {
-            var id = player.getUniqueId();
-            var access = new Access(canSpeak.test(player), true);
-            if (!access.equals(nearby.put(id, access))) proximity.access(id, access);
+        for (var player : candidates) grantProximity(player.getUniqueId(), canSpeak.test(player));
+    }
+
+    @Override public void returnToProximity(Player player, boolean canSpeak) {
+        var id = player.getUniqueId();
+        if (proximityRadius <= 0 || !available() || memberships.containsKey(id)
+                || nearby.size() >= 128 || service.capabilities(id).availableAudio().isEmpty()) return;
+        // Restore demand in the same server turn so the voice client keeps its transport.
+        grantProximity(id, canSpeak);
+    }
+
+    private void grantProximity(UUID id, boolean canSpeak) {
+        if (owner == null) owner = service.owner(plugin.getName());
+        if (proximity == null)
+            proximity = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, proximityRadius, 1));
+        var access = new Access(canSpeak, true);
+        if (!access.equals(nearby.get(id))) {
+            proximity.access(id, access);
+            nearby.put(id, access);
         }
     }
 

@@ -581,6 +581,13 @@ public final class CallService implements Listener, AutoCloseable {
         Player player = online(playerId);
         boolean canRestore = player != null && voice.canJoin(player);
         boolean restored = tryRestore(playerId, callGroup, previousGroup, canRestore, false);
+        if (restored && !closed && !reconnect && player != null) {
+            try {
+                voice.returnToProximity(player, !policy.proximityMuted(player));
+            } catch (RuntimeException error) {
+                plugin.getLogger().log(Level.WARNING, "Could not restore proximity voice", error);
+            }
+        }
         if ((!restored || (reconnect && previousGroup != null)) && settings.reconnectSeconds() > 0) {
             recoveries.put(playerId, new Recovery(callGroup, previousGroup, reconnect,
                     Instant.now().plusSeconds(settings.reconnectSeconds())));
