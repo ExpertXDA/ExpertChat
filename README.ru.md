@@ -6,7 +6,7 @@
 
 ## Установка
 
-1. Запусти Paper или Leaf **1.21.11** на **Java 21**. Результаты проверок по платформам и интеграциям описаны в [отчёте](docs/verification.md).
+1. Запусти Paper или Leaf **1.21.11** на **Java 21**.
 2. Положи `ExpertChat-1.1.0-dev.1.jar` в `plugins/` и перезапусти сервер. Для сборки из исходников используй `./gradlew build` или `gradlew.bat build` на Windows и передай `-PexpertBridgeApi=<путь-к-API-JAR>` или `-PexpertBridgeBundle=<путь-к-binary.zip>`. Сборка проверяет SHA-256 SDK ExpertBridge 4.0.0-dev.1. Результат будет в `build/libs/`.
 3. Проверь `/expertchat diagnostics` и настройки в `plugins/ExpertChat/`. Плагин по умолчанию использует SQLite. Для PostgreSQL укажи `driver: postgresql` и параметры существующей базы в `storage.yml` до запуска.
 
@@ -62,5 +62,5 @@
 - [Мультимедиа и стикеры](docs/media.md). HTTP по умолчанию выключен. Для доставки клиентам нужен HTTPS reverse proxy. В поставке есть серверный набор `expert`.
 - [Голосовые провайдеры и команды звонков](docs/calls.md).
 - [Серверный API](docs/API.md). LuckPerms предоставляет метаданные оформления, Vault Chat служит альтернативным источником. PlaceholderAPI применяется к доверенным шаблонам. Совместимость vanish использует `Player#canSee` и дополнительный провайдер видимости через API.
-- [Интеграция интерфейса с ExpertBridge](docs/bridge-dev38.md) и [концепция интерфейса](docs/ui/CONCEPT.md).
+- [Мессенджер и обычный чат Minecraft](docs/messenger.ru.md).
 - [Музыкальные пластинки](docs/music-discs.ru.md) · [Music discs](docs/music-discs.en.md).

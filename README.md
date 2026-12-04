@@ -62,4 +62,4 @@ Back up the ExpertChat database and configuration before upgrading. For rollback
 
 - [Calls and voice providers](docs/calls.en.md) and [music discs](docs/music-discs.en.md).
 - [Media uploads and stickers](docs/media.md). HTTP upload starts disabled. Public access uses an HTTPS reverse proxy.
-- [Bridge UI integration](docs/bridge-dev38.md), [server API](docs/API.md) and [historical verification](docs/verification.md).
+- [Messenger and Minecraft chat](docs/messenger.en.md) and [server API](docs/API.md).
