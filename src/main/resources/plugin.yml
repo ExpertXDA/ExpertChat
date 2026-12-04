@@ -13,7 +13,7 @@ commands:
   showinv: {description: Share a snapshot of your inventory}
   showender: {description: Share a snapshot of your ender chest}
   call: {description: Manage ExpertChat voice calls}
-  musicdisc: {description: Import audio and create custom music discs, permission: expertchat.music.manage}
+  musicdisc: {description: Open the jukebox panel, import audio or create custom music discs}
 permissions:
   expertchat.use: {default: true}
   expertchat.dm: {default: true}

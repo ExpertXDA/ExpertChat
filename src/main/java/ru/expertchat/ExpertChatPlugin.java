@@ -77,7 +77,8 @@ public final class ExpertChatPlugin extends JavaPlugin {
             if (getConfig().getBoolean("music-discs.enabled", false)
                     && getServer().getPluginManager().isPluginEnabled("ExpertBridge")) {
                 try {
-                    musicDiscs = ru.expertchat.music.MusicDiscs.install(this);
+                    musicDiscs = ru.expertchat.music.MusicDiscs.install(this, player -> bridge38 == null
+                            ? dev.expertbridge.api.UiPresentation.DEFAULTS : bridge38.uiPresentation(player));
                 } catch (LinkageError unavailable) {
                     getLogger().warning("Музыкальным пластинкам нужен Multimedia API ExpertBridge.");
                 }
