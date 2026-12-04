@@ -90,7 +90,7 @@ public final class CallPanel implements AutoCloseable {
         var room = calls.room(player);
         var labels = room.participants().stream().map(member -> member.id() == null ? "" : voiceRoute.apply(member.id())).toList();
         boolean wasPicking = window.picker;
-        if (window.picker && (room.invited() || room.id() != null && !room.group())) window.picker = false;
+        if (window.picker && (room.invited() || room.id() != null && (!room.group() || !room.organizer()))) window.picker = false;
         var invitees = window.picker ? candidates(player, room, window.search) : List.<String>of();
         boolean changed = !room.equals(window.room) || !labels.equals(window.labels)
                 || !invitees.equals(window.invitees) || wasPicking != window.picker;
@@ -132,7 +132,8 @@ public final class CallPanel implements AutoCloseable {
             case "decline" -> command(player, "decline");
             case "leave" -> command(player, "leave");
             case "end" -> command(player, "end");
-            case "start-direct", "invite" -> { window.picker = true; window.search = ""; }
+            case "start-direct" -> { if (current.id() == null) { window.picker = true; window.search = ""; } }
+            case "invite" -> { if (current.group() && current.organizer()) { window.picker = true; window.search = ""; } }
             case "back" -> { window.picker = false; window.search = ""; }
             case "find" -> window.search = Dev38MessengerLayout.limit(event.value().strip(), 32);
             default -> {
@@ -152,7 +153,11 @@ public final class CallPanel implements AutoCloseable {
     private static void command(Player player, String text) { player.performCommand("expertchat:call " + text); }
 
     private void update(Player player, Window window) {
-        if (!owner.updateLive(player.getUniqueId(), window.session, document(player, window))) windows.remove(player.getUniqueId(), window);
+        UUID id = player.getUniqueId();
+        if (!owner.updateLive(id, window.session, document(player, window))) {
+            windows.remove(id, window);
+            owner.close(id, window.session);
+        }
     }
 
     private UiDocument document(Player player, Window window) {
@@ -198,7 +203,7 @@ public final class CallPanel implements AutoCloseable {
         else if (room.id() == null) controls.add(button("start-direct", word(player, "Позвонить", "Call a player"), 94),
                 button("group", word(player, "Создать группу", "Start group"), 102));
         else {
-            if (room.group()) controls.add(button("invite", word(player, "Пригласить", "Invite"), 69));
+            if (room.group() && room.organizer()) controls.add(button("invite", word(player, "Пригласить", "Invite"), 69));
             controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
             if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
         }
