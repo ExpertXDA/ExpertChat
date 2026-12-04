@@ -31,6 +31,7 @@ configurations {
 }
 
 def bridgeVersion = '4.0.0-dev.1'
+def bridgeApiSha256 = 'f8f4f2ab2db50d9538abb614780219df90f01877a949eef286699d3f17285580'
 def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
 def bridgeApiFile = providers.gradleProperty('expertBridgeApi')
         .orElse(providers.environmentVariable('EXPERTBRIDGE_API_JAR'))
@@ -38,6 +39,7 @@ def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it)
 def verifiedBridgeApi = layout.buildDirectory.file("sdk/${bridgeApiName}")
 def prepareBridgeApi = tasks.register('prepareBridgeApi') {
     inputs.file(bridgeApiFile.map { file(it) }.orElse(bridgeBundle)).optional()
+    inputs.property('bridgeApiSha256', bridgeApiSha256)
     outputs.file(verifiedBridgeApi)
     doLast {
         File target = verifiedBridgeApi.get().asFile
@@ -59,7 +61,7 @@ def prepareBridgeApi = tasks.register('prepareBridgeApi') {
             }
         }
         String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance('SHA-256').digest(api))
-        if (sha != '0b7ae7a283fbae6ab6f2e5f6ccece0f427de2d22ef94e6c4354f98bc2247cff4') {
+        if (sha != bridgeApiSha256) {
             throw new GradleException("Wrong ExpertBridge ${bridgeVersion} API SHA-256: ${sha}")
         }
         target.bytes = api
