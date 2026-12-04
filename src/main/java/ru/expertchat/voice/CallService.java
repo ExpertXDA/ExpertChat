@@ -600,7 +600,7 @@ public final class CallService implements Listener, AutoCloseable {
         if (closed) {
             return;
         }
-        voice.tick(player -> !policy.muted(player, settings.fullMuteIncludesCalls()));
+        voice.tick(player -> !policy.proximityMuted(player));
         if (calls.isEmpty() && byInvitee.isEmpty() && recoveries.isEmpty() && retiredGroups.isEmpty() && lastInvite.isEmpty()) {
             return;
         }

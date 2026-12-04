@@ -13,7 +13,10 @@ import java.util.concurrent.CompletableFuture;
 public interface ExpertChatApi {
     enum Scope { SERVER, WORLD, RADIUS, PERMISSION, CUSTOM }
     enum Content { TEXT, IMAGE, GIF, VOICE, STICKER, CARD }
-    enum Restriction { MUTE, IMAGE_MUTE, GIF_MUTE, VOICE_MUTE, STICKER_MUTE, MEDIA_MUTE, DM_MUTE, CALL_MUTE, CARD_MUTE }
+    enum Restriction {
+        MUTE, IMAGE_MUTE, GIF_MUTE, VOICE_MUTE, STICKER_MUTE, MEDIA_MUTE, DM_MUTE, CALL_MUTE, CARD_MUTE,
+        PROXIMITY_MUTE, MUSIC_MUTE
+    }
     enum CardType { ITEM, INVENTORY, ENDER }
 
     record Channel(String id, String label, String symbol, Scope scope, String format,

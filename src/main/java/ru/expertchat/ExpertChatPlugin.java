@@ -78,7 +78,8 @@ public final class ExpertChatPlugin extends JavaPlugin {
                     && getServer().getPluginManager().isPluginEnabled("ExpertBridge")) {
                 try {
                     musicDiscs = ru.expertchat.music.MusicDiscs.install(this, player -> bridge38 == null
-                            ? dev.expertbridge.api.UiPresentation.DEFAULTS : bridge38.uiPresentation(player));
+                            ? dev.expertbridge.api.UiPresentation.DEFAULTS : bridge38.uiPresentation(player),
+                            player -> chat.loaded(player) && !chat.restricted(player, Restriction.MUSIC_MUTE));
                 } catch (LinkageError unavailable) {
                     getLogger().warning("Музыкальным пластинкам нужен Multimedia API ExpertBridge.");
                 }
@@ -201,6 +202,10 @@ public final class ExpertChatPlugin extends JavaPlugin {
             @Override public boolean muted(Player player, boolean includeFullMute) {
                 return !chat.loaded(player) || chat.restricted(player, Restriction.CALL_MUTE)
                         || includeFullMute && chat.restricted(player, Restriction.MUTE);
+            }
+
+            @Override public boolean proximityMuted(Player player) {
+                return !chat.loaded(player) || chat.restricted(player, Restriction.PROXIMITY_MUTE);
             }
 
             @Override public boolean accepts(Player target, Player inviter, boolean group) {

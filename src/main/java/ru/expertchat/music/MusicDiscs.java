@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
@@ -55,21 +56,24 @@ public final class MusicDiscs implements Listener, AutoCloseable {
     private final AtomicBoolean importing = new AtomicBoolean();
     private final BukkitTask ticker;
     private final MusicPlayerPanel panel;
+    private final Predicate<Player> canCreate;
     private Multimedia.Owner owner;
     private volatile Thread importWorker;
     private volatile boolean closed;
 
-    public static MusicDiscs install(JavaPlugin plugin, Function<Player, UiPresentation> presentation) {
+    public static MusicDiscs install(JavaPlugin plugin, Function<Player, UiPresentation> presentation, Predicate<Player> canCreate) {
         if (!plugin.getConfig().getBoolean("music-discs.enabled", false)
                 || !plugin.getServer().getPluginManager().isPluginEnabled("ExpertBridge")) return null;
         var bridge = plugin.getServer().getServicesManager().load(ExpertBridgeApi.class);
         if (bridge == null || !bridge.hasMultimedia()) return null;
-        return new MusicDiscs(plugin, bridge, presentation);
+        return new MusicDiscs(plugin, bridge, presentation, canCreate);
     }
 
-    private MusicDiscs(JavaPlugin plugin, ExpertBridgeApi bridge, Function<Player, UiPresentation> presentation) {
+    private MusicDiscs(JavaPlugin plugin, ExpertBridgeApi bridge, Function<Player, UiPresentation> presentation,
+                       Predicate<Player> canCreate) {
         this.plugin = plugin;
         this.bridge = bridge;
+        this.canCreate = canCreate;
         library = new DiscLibrary(plugin.getDataFolder().toPath().resolve("music"),
                 plugin.getConfig().getString("music-discs.ffmpeg", "ffmpeg"));
         key = new NamespacedKey(plugin, "music_disc");
@@ -116,6 +120,12 @@ public final class MusicDiscs implements Listener, AutoCloseable {
                 return true;
             }
             if (args.length >= 4 && args[0].equals("create") && sender instanceof Player player) {
+                if (!canCreate.test(player)) {
+                    player.sendMessage(player.locale().getLanguage().equals("ru")
+                            ? "Сейчас нельзя создавать музыкальные пластинки."
+                            : "You cannot create music discs right now.");
+                    return true;
+                }
                 String id = args[1];
                 long seconds = library.frames(id) / 50;
                 var disc = new ItemStack(Material.MUSIC_DISC_13);

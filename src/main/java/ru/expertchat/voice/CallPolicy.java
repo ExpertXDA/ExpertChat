@@ -7,6 +7,8 @@ import java.util.UUID;
 public interface CallPolicy {
     boolean muted(Player player, boolean includeFullMute);
 
+    default boolean proximityMuted(Player player) { return false; }
+
     boolean accepts(Player target, Player inviter, boolean group);
 
     void record(CallHistoryEntry entry);
