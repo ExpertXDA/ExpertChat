@@ -1,5 +1,6 @@
 package ru.expertchat.voice;
 
+import dev.expertbridge.api.Multimedia.VideoInput;
 import org.bukkit.entity.Player;
 
 import java.util.Set;
@@ -10,6 +11,7 @@ public interface CallPolicy {
 
     default boolean proximityMuted(Player player) { return false; }
     default Set<UUID> ignoredPublishers(UUID player) { return Set.of(); }
+    default Set<VideoInput> allowedVideoInputs(UUID player) { return Set.of(VideoInput.values()); }
 
     boolean accepts(Player target, Player inviter, boolean group);
 

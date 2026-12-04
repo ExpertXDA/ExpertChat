@@ -59,7 +59,7 @@ def prepareBridgeApi = tasks.register('prepareBridgeApi') {
             }
         }
         String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance('SHA-256').digest(api))
-        if (sha != 'debd200a4c11e23dd67b6a4a7e99db3c5b6311e0ac30e62e7f9f04e4f9b66d0d') {
+        if (sha != '4b866e16eaa584e30156c7f4b7ac56433745e6d4e2d9aca8f7bdc8e1df5ffa1e') {
             throw new GradleException("Wrong ExpertBridge ${bridgeVersion} API SHA-256: ${sha}")
         }
         target.bytes = api

@@ -163,8 +163,8 @@ final class BridgeVoiceProvider implements VoiceProvider {
     private void updateVideoAccess(UUID player, UUID roomId) {
         var room = rooms.get(roomId);
         if (room != null && room.video() != null)
-            room.video().access(player, service.capabilities(player).video() ? Access.BOTH : Access.NONE,
-                    callPolicy.ignoredPublishers(player));
+            room.video().videoAccess(player, service.capabilities(player).video() ? Access.BOTH : Access.NONE,
+                    callPolicy.allowedVideoInputs(player), callPolicy.ignoredPublishers(player));
     }
 
     @Override public void revoke(UUID player, UUID roomId) {

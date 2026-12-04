@@ -208,6 +208,18 @@ public final class ExpertChatPlugin extends JavaPlugin {
                 return !chat.loaded(player) || chat.restricted(player, Restriction.PROXIMITY_MUTE);
             }
 
+            @Override public java.util.Set<dev.expertbridge.api.Multimedia.VideoInput> allowedVideoInputs(UUID speaker) {
+                var player = getServer().getPlayer(speaker);
+                if (player == null || !chat.loaded(player)) return java.util.Set.of();
+                var allowed = java.util.EnumSet.allOf(dev.expertbridge.api.Multimedia.VideoInput.class);
+                allowed.removeIf(input -> chat.restricted(player, switch (input) {
+                    case CAMERA -> Restriction.CAMERA_MUTE;
+                    case SCREEN -> Restriction.SCREENSHARE_MUTE;
+                    case OTHER -> Restriction.PRESENTATION_MUTE;
+                }));
+                return allowed;
+            }
+
             @Override public java.util.Set<UUID> ignoredPublishers(UUID listener) {
                 var player = getServer().getPlayer(listener);
                 return player == null ? java.util.Set.of() : chat.preferences(player).ignored();

@@ -39,4 +39,6 @@ Local mute controls sending from the microphone and preserves listening. `/exper
 
 `/ecignore <player>` hides that player's audio and video for you in a Bridge-managed call, and their voice in managed proximity chat. Other participants keep receiving the stream. Run the same command again to receive new frames from that player.
 
-The history stores participants, times and invitation outcomes. Back up the database before upgrading. When rolling back to a build that predates `PROXIMITY_MUTE` and `MUSIC_MUTE`, restore a compatible database snapshot.
+Use `CAMERA_MUTE`, `SCREENSHARE_MUTE` or `PRESENTATION_MUTE` with the same mute command to restrict camera, game/window/display sharing or other declared video sources separately. The participant keeps their call and can receive streams. Older clients without typed video grants temporarily lose publishing while any video restriction applies.
+
+The history stores participants, times and invitation outcomes. Back up the database before upgrading. When rolling back to a build that predates the new 4.0 media restriction types, restore a compatible database snapshot.

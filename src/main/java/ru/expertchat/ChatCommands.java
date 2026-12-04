@@ -529,6 +529,7 @@ final class ChatCommands implements TabExecutor {
                 Restriction type = Restriction.valueOf(args[2].toUpperCase(Locale.ROOT));
                 resolve(sender, args[1], player -> chat.finish(chat.storage.revokePenalty(player, type, sender.getName()), count -> {
                     chat.penaltyRevoked(player, type);
+                    plugin.recheckCalls();
                     tell(sender, count > 0 ? "updated" : "not-found");
                 }, () -> tell(sender, "unavailable")));
             }
