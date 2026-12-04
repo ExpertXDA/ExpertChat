@@ -94,7 +94,7 @@ final class MusicPlayerPanel implements AutoCloseable {
                 .text(word(player, "Проигрыватель", "Jukebox")).presentation(presentation.apply(player));
         long length = Math.max(1, (view.track().frames() + 49) / 50);
         var fraction = Math.clamp((double) view.seconds() / length, 0, 1);
-        root.add(UiNodes.node("disc", ICON).at(8, 6).size(28, 28).text("minecraft:music_disc_13").build(),
+        root.add(UiNodes.node("disc", ICON).at(8, 6).size(28, 28).text("{\"id\":\"minecraft:music_disc_13\",\"count\":1}").build(),
                 label("track", view.track().title(), 43, 7, WIDTH - 51),
                 label("artist", view.track().artist(), 43, 21, WIDTH - 51),
                 UiNodes.node("progress", PROGRESS).at(8, 41).size(WIDTH - 80, 5).text(Double.toString(fraction)).build(),
