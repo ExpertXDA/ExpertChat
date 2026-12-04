@@ -42,6 +42,7 @@ public final class CallPanel implements AutoCloseable {
         List<String> invitees = List.of();
         boolean picker;
         boolean viewingVideo;
+        boolean canFloatVideo;
         UUID videoChannel;
         String search = "";
     }
@@ -93,7 +94,9 @@ public final class CallPanel implements AutoCloseable {
 
     private boolean refreshView(Player player, Window window) {
         var room = calls.room(player);
-        var video = uis.capabilities(player.getUniqueId())
+        var capabilities = uis.capabilities(player.getUniqueId());
+        window.canFloatVideo = capabilities.filter(peer -> peer.schema() >= 35).isPresent();
+        var video = capabilities
                 .filter(peer -> peer.schema() >= 34
                         && peer.components().getOrDefault(UiDocument.Surface.WINDOW, Set.of()).contains(LIVE_VIDEO))
                 .map(peer -> calls.videoChannel(player)).orElse(null);
@@ -198,7 +201,7 @@ public final class CallPanel implements AutoCloseable {
         if (showVideo) {
             root.add(UiNodes.node("call-video", LIVE_VIDEO).at(8, bodyHeight + 24).size(WIDTH - 16, 92)
                     .text(word(player, "Нет активного видео", "No live video"))
-                    .liveVideo(new UiLiveVideo(window.videoChannel)).build());
+                    .liveVideo(new UiLiveVideo(window.videoChannel, null, window.canFloatVideo)).build());
         }
         if (window.picker) {
             root.add(UiNodes.node("find", SEARCH).at(8, 24).size(WIDTH - 16, 14).text(window.search)
@@ -234,7 +237,7 @@ public final class CallPanel implements AutoCloseable {
             controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
             if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
         }
-        return new UiDocument(PAGE, showVideo ? 34 : 33, root.add(controls.build()).build());
+        return new UiDocument(PAGE, showVideo ? (window.canFloatVideo ? 35 : 34) : 33, root.add(controls.build()).build());
     }
 
     private static UiDocument.Node button(String id, String label, int width) {

@@ -10,6 +10,8 @@ Use the **Calls** button in the messenger or `/call panel` on a Bridge client to
 
 With a schema 34 Bridge client, select **Video** in your call to watch a shared camera or window. **Hide** closes the viewer and keeps the call connected. To start or stop sharing, use the Bridge audio and video settings.
 
+In UI schema 35, closing the call panel or switching to **Chats** leaves the video playing in a small window. **Leave** and **End call** remove it. Use **Hide** while watching inside the call or close the overlay in **Audio and video**.
+
 ## Without ExpertBridge 4
 
 In `auto` mode, ExpertChat can fall back to Simple Voice Chat. Install the SVC server plugin and make sure participants have a compatible client. Set `enable_groups=true` in `plugins/voicechat/voicechat-server.properties`, grant `voicechat.groups` and `expertchat.call`, and open the configured UDP port. The default SVC port is `24454/udp`. [Simple Voice Chat documentation](https://modrepo.de/minecraft/voicechat/wiki)
