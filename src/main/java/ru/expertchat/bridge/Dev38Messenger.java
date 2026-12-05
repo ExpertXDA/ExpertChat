@@ -128,7 +128,8 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         this.owner = owner;
         this.backend = backend;
         this.media = media;
-        this.layout = new Dev38MessengerLayout(backend);
+        this.layout = new Dev38MessengerLayout(backend, player -> service.capabilities(player.getUniqueId())
+                .filter(peer -> peer.schema() >= 37).isPresent());
         bridgeApi = Bukkit.getServicesManager().load(ExpertBridgeApi.class);
         openBinding = bridgeApi == null ? null : bridgeApi.input().action(new ActionDefinition(action("open-messenger"),
                 "ExpertChat", "Open messenger", "Open ExpertChat conversations", Set.of(EventType.PRESS), List.of(), Scope.BACKEND)
@@ -158,6 +159,8 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         String selected = backend.selectedConversation(player);
         var initial = available.stream().filter(entry -> entry.id().equals(selected)).findFirst().orElse(available.getFirst());
         var window = new Window(initial.id());
+        window.mediaAvailable = media != null && media.httpAvailable();
+        window.stickersAvailable = media != null && media.stickersAvailable();
         var document = layout.messenger(player, window, available, initial);
         if (!client.get().supports(document)) return false;
         try {
@@ -171,6 +174,15 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     public dev.expertbridge.api.UiPresentation presentation(Player player) { return layout.style(player); }
+
+    boolean isOpen(Player player) { return windows.containsKey(player.getUniqueId()); }
+
+    Optional<UUID> openChild(Player player, UiDocument child) {
+        UUID id = player.getUniqueId();
+        Window window = windows.get(id);
+        if (window == null || !MESSENGER.equals(window.template) || !canRead(player, window)) return Optional.empty();
+        return navigate(player, window, window.revision, child) ? Optional.of(window.session) : Optional.empty();
+    }
 
     public void close(Player player) {
         var window = windows.get(player.getUniqueId());
@@ -352,11 +364,18 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                     stopActivity(player, window);
                     scheduleRender(player, window);
                 }
+                case "attach-photo" -> selectInput(player, window, UploadKind.PHOTO);
+                case "attach-voice" -> selectInput(player, window, UploadKind.VOICE);
+                case "attach-gif" -> selectInput(player, window, UploadKind.GIF);
+                case "attach-sticker" -> selectInput(player, window, UploadKind.STICKER);
+                case "sticker-prev" -> stickerPage(player, window, -1);
+                case "sticker-next" -> stickerPage(player, window, 1);
                 case "attach" -> attachment(player, window, event.value());
                 case "clear-attachment" -> {
                     if (media != null && window.attachment != null) media.discard(player.getUniqueId(), mediaScope(window), window.attachment);
                     window.attachment = null;
-                    renewInput(player, window, conversation(player, window).orElseThrow());
+                    window.status = "";
+                    resetInput(player, window);
                     scheduleRender(player, window);
                 }
                 case "clear-reply" -> {
@@ -368,6 +387,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "refresh" -> load(player, window, "", true, PAGE_SIZE);
                 default -> {
                     if (event.key().startsWith("channel-")) select(player, window, event.key().substring("channel-".length()));
+                    else if (event.key().startsWith("sticker-entry-")) stageSticker(player, window, event.key());
                 }
             }
         }
@@ -397,8 +417,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         window.reply = null;
         window.edit = null;
         window.attachment = null;
-        window.input = null;
-        window.inputPending = false;
+        closePicker(window);
         window.status = "";
         window.mediaRefs.clear();
         window.mediaPending.clear();
@@ -499,7 +518,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 window.edit = null;
                 window.attachment = null;
                 window.status = "";
-                conversation(player, window).ifPresent(entry -> renewInput(player, window, entry));
+                resetInput(player, window);
                 queueRefresh(player.getUniqueId(), window);
             });
             return Uis.DraftReply.accepted(id.toString());
@@ -628,11 +647,11 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         }, 5L);
     }
 
-    private void navigate(Player player, Window window, long revision, UiDocument child) {
-        if (owner.navigate(player.getUniqueId(), window.session, revision, child,
-                () -> canRead(player, window) ? Optional.of(build(player, window)) : Optional.empty())) {
-            stopActivity(player, window);
-        }
+    private boolean navigate(Player player, Window window, long revision, UiDocument child) {
+        if (!owner.navigate(player.getUniqueId(), window.session, revision, child,
+                () -> canRead(player, window) ? Optional.of(build(player, window)) : Optional.empty())) return false;
+        stopActivity(player, window);
+        return true;
     }
 
     private boolean supportsNativeGrid(Player player) {
@@ -686,7 +705,108 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     private void openMedia(Player player, Window window, Conversation conversation) {
         if (media == null) return;
         media.open(player.getUniqueId(), mediaScope(window));
-        renewInput(player, window, conversation);
+        if (!hasMediaButtons(player)) {
+            window.uploadKind = UploadKind.PHOTO;
+            renewInput(player, window, conversation);
+        }
+    }
+
+    private boolean hasMediaButtons(Player player) {
+        return service.capabilities(player.getUniqueId()).filter(peer -> peer.schema() >= 37).isPresent();
+    }
+
+    private void selectInput(Player player, Window window, UploadKind kind) {
+        if (media == null || !hasMediaButtons(player) || window.edit != null || window.attachment != null
+                || (kind == UploadKind.STICKER ? !media.stickersAvailable() : !media.httpAvailable())) return;
+        var target = conversation(player, window).orElse(null);
+        if (target == null || !target.writable()) return;
+        if (window.uploadKind == kind) {
+            closePicker(window);
+            scheduleRender(player, window);
+            return;
+        }
+        closePicker(window);
+        if (!backend.allowsAttachment(player, target.id(), kind.content)) return;
+        window.uploadKind = kind;
+        if (kind == UploadKind.STICKER) loadStickers(player, window, 1);
+        else renewInput(player, window, target);
+        scheduleRender(player, window);
+    }
+
+    private void stickerPage(Player player, Window window, int offset) {
+        var catalog = window.stickerCatalog;
+        if (catalog == null) return;
+        int page = catalog.page() + offset;
+        if (page >= 1 && page <= catalog.pages()) loadStickers(player, window, page);
+    }
+
+    private void loadStickers(Player player, Window window, int page) {
+        if (window.inputPending || window.uploadKind != UploadKind.STICKER) return;
+        long revision = window.uploadRevision;
+        window.inputPending = true;
+        finish(media.stickers(player.getUniqueId(), page), catalog -> {
+            if (!current(player, window) || revision != window.uploadRevision) return;
+            window.inputPending = false;
+            if (catalog != null && catalog.admitted()) {
+                window.stickerCatalog = catalog;
+                window.status = "";
+                scheduleRender(player, window);
+            } else {
+                status(player, window, "Не удалось открыть стикеры. Попробуй ещё раз.", "Could not load stickers. Try again.");
+            }
+        });
+    }
+
+    private void stageSticker(Player player, Window window, String key) {
+        var catalog = window.stickerCatalog;
+        if (catalog == null || window.uploadKind != UploadKind.STICKER || window.inputPending || window.edit != null
+                || !canWrite(player, window) || !backend.allowsAttachment(player, window.conversation, "STICKER")) return;
+        long revision = window.uploadRevision;
+        UUID viewer = player.getUniqueId();
+        var scope = mediaScope(window);
+        for (var pack : catalog.packs()) {
+            for (var sticker : pack.stickers()) {
+                if (!stickerKey(pack.id(), sticker.id()).equals(key)) continue;
+                window.inputPending = true;
+                finish(media.sticker(viewer, scope, pack.id(), sticker.id()), staged -> {
+                    if (!current(player, window) || revision != window.uploadRevision) {
+                        if (staged != null) staged.ifPresent(id -> media.discard(viewer, scope, id));
+                        return;
+                    }
+                    window.inputPending = false;
+                    if (staged == null || staged.isEmpty()) {
+                        status(player, window, "Стикер недоступен.", "This sticker is unavailable.");
+                        return;
+                    }
+                    window.attachment = staged.get();
+                    window.status = word(player, "Стикер прикреплён · Enter — отправить", "Sticker attached · Enter to send");
+                    closePicker(window);
+                    scheduleRender(player, window);
+                });
+                return;
+            }
+        }
+    }
+
+    static String stickerKey(String pack, String sticker) {
+        String identity = pack + "/" + sticker;
+        return "sticker-entry-" + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void resetInput(Player player, Window window) {
+        closePicker(window);
+        if (!hasMediaButtons(player)) {
+            window.uploadKind = UploadKind.PHOTO;
+            conversation(player, window).ifPresent(entry -> renewInput(player, window, entry));
+        }
+    }
+
+    private static void closePicker(Window window) {
+        window.input = null;
+        window.uploadKind = null;
+        window.stickerCatalog = null;
+        window.inputPending = false;
+        window.uploadRevision++;
     }
 
     private void closeMedia(UUID player, Window window) {
@@ -694,22 +814,29 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void renewInput(Player player, Window window, Conversation conversation) {
-        if (media == null || !conversation.writable() || window.inputPending) return;
+        if (media == null || !conversation.writable() || window.inputPending
+                || window.uploadKind == null || window.uploadKind == UploadKind.STICKER) return;
+        UUID id = player.getUniqueId();
         var scope = mediaScope(window);
-        long scopeVersion = window.scopeVersion;
+        long revision = window.uploadRevision;
+        boolean voice = window.uploadKind == UploadKind.VOICE;
+        if (voice && !backend.allowsAttachment(player, conversation.id(), "VOICE")) return;
         window.inputPending = true;
-        finish(media.input(player.getUniqueId(), scope, backend.allowsAttachment(player, conversation.id(), "IMAGE"),
-                backend.allowsAttachment(player, conversation.id(), "GIF")), input -> {
-            if (current(player, window) && scopeVersion == window.scopeVersion) {
+        var grant = voice ? media.voice(id, scope) : media.input(id, scope,
+                window.uploadKind == UploadKind.PHOTO && backend.allowsAttachment(player, conversation.id(), "IMAGE"),
+                (window.uploadKind == UploadKind.GIF || !hasMediaButtons(player)) && backend.allowsAttachment(player, conversation.id(), "GIF"));
+        finish(grant, input -> {
+            if (current(player, window) && revision == window.uploadRevision) {
                 window.inputPending = false;
                 window.input = input == null ? null : input.orElse(null);
+                if (window.input == null && hasMediaButtons(player)) window.uploadKind = null;
                 scheduleRender(player, window);
             }
         });
     }
 
     private void attachment(Player player, Window window, String receipt) {
-        if (media == null || !canWrite(player, window) || window.edit != null) return;
+        if (media == null || !canWrite(player, window) || window.edit != null || window.input == null) return;
         UUID mediaId;
         try {
             mediaId = UUID.fromString(receipt);
@@ -717,18 +844,21 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             return;
         }
         var scope = mediaScope(window);
-        long scopeVersion = window.scopeVersion;
+        long revision = window.uploadRevision;
         finish(media.pending(player.getUniqueId(), scope, mediaId), accepted -> {
-            if (Boolean.TRUE.equals(accepted) && current(player, window) && scopeVersion == window.scopeVersion) {
+            if (Boolean.TRUE.equals(accepted) && current(player, window) && revision == window.uploadRevision) {
                 window.attachment = mediaId;
-                window.input = null;
+                closePicker(window);
                 scheduleRender(player, window);
             }
         });
     }
 
     private void visibleMedia(Player player, Window window, MeasuredList.Visible visible) {
-        if (media == null || !Boolean.parseBoolean(backend.preference(player, "showimages", "true"))) return;
+        if (media == null || !media.httpAvailable()) return;
+        boolean images = Boolean.parseBoolean(backend.preference(player, "showimages", "true"));
+        boolean voice = hasMediaButtons(player);
+        if (!images && !voice) return;
         var scope = mediaScope(window);
         long scopeVersion = window.scopeVersion;
         boolean inside = false;
@@ -739,14 +869,16 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             if (key.equals(visible.first())) inside = true;
             UUID mediaId = row.attachmentId();
             MediaView existing = mediaId == null ? null : window.mediaRefs.get(mediaId);
-            if (inside && mediaId != null && requested < MEDIA_VISIBLE_LIMIT && layout.isImage(row)
+            boolean voiceNote = "VOICE".equalsIgnoreCase(row.kind());
+            if (inside && mediaId != null && requested < MEDIA_VISIBLE_LIMIT && (voiceNote ? voice : images && layout.isImage(row))
                     && (existing == null || existing.content().expiresAtMillis() <= now + 10_000)
                     && window.mediaRetry.getOrDefault(mediaId, 0L) < now && !window.mediaPending.contains(mediaId)) {
                 requested++;
                 window.mediaPending.add(mediaId);
                 boolean animate = Boolean.parseBoolean(backend.preference(player, "gifautoplay", "false"));
-                String fallback = row.kind().equalsIgnoreCase("GIF") ? "GIF" : word(player, "Изображение", "Image");
-                finish(media.view(player.getUniqueId(), scope, mediaId, fallback, animate), view -> {
+                String fallback = voiceNote ? word(player, "Голосовое сообщение", "Voice message")
+                        : row.kind().equalsIgnoreCase("GIF") ? "GIF" : word(player, "Изображение", "Image");
+                finish(media.view(player.getUniqueId(), scope, mediaId, fallback, animate, images, voice), view -> {
                     if (current(player, window) && scopeVersion == window.scopeVersion) {
                         window.mediaPending.remove(mediaId);
                         if (view == null || view.isEmpty()) window.mediaRetry.put(mediaId, System.currentTimeMillis() + 15_000);
@@ -872,6 +1004,14 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         return player.locale().getLanguage().equals("ru") ? russian : english;
     }
 
+    enum UploadKind {
+        PHOTO("IMAGE"), VOICE("VOICE"), GIF("GIF"), STICKER("STICKER");
+
+        final String content;
+
+        UploadKind(String content) { this.content = content; }
+    }
+
     static final class Window {
         UUID session;
         ActionId template = MESSENGER;
@@ -903,7 +1043,12 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         UUID edit;
         UUID attachment;
         AttachmentInput input;
+        UploadKind uploadKind;
+        long uploadRevision;
         boolean inputPending;
+        boolean mediaAvailable;
+        boolean stickersAvailable;
+        MediaService.StickerCatalogPage stickerCatalog;
         MeasuredList.Visible visible;
         final LinkedHashMap<UUID, MediaView> mediaRefs = new LinkedHashMap<>(16, 0.75f, true);
         final Map<UUID, Long> mediaRetry = new LinkedHashMap<>();

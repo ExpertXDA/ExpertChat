@@ -45,7 +45,7 @@ class MessengerViewportTest {
         var view = new Window(conversation.id());
         view.loaded = true;
         view.searchOpen = true;
-        var layout = new Dev38MessengerLayout(backend);
+        var layout = new Dev38MessengerLayout(backend, viewer -> false);
         var empty = layout.messenger(player, view, conversations, conversation).index();
         assertEquals(20.0, empty.get("history").bounds().height());
 
@@ -67,6 +67,14 @@ class MessengerViewportTest {
                 1L, Set.of(MediaView.Format.PNG), 1_024);
         var media = layout.messenger(player, view, conversations, conversation).index();
         assertEquals(44.0, media.get("attach").bounds().height());
+
+        view.input = null;
+        var adaptive = new Dev38MessengerLayout(backend, viewer -> true)
+                .messenger(player, view, conversations, conversation);
+        for (String key : List.of("attach-photo", "attach-voice", "attach-gif", "attach-sticker")) {
+            assertTrue(adaptive.index().containsKey(key));
+            assertTrue(!adaptive.enabled(key));
+        }
 
         var players = new ArrayList<DirectRecipient>();
         players.add(new DirectRecipient(UUID.randomUUID(), "BridgePeer"));

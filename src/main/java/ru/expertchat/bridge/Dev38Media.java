@@ -23,6 +23,17 @@ public final class Dev38Media {
         this.media = Objects.requireNonNull(media);
     }
 
+    boolean httpAvailable() { return media.httpAvailable(); }
+    boolean stickersAvailable() { return media.available(); }
+
+    CompletableFuture<MediaService.StickerCatalogPage> stickers(UUID player, int page) {
+        return media.stickerCatalog(player, page);
+    }
+
+    CompletableFuture<Optional<UUID>> sticker(UUID player, UiScope scope, String pack, String sticker) {
+        return media.stageUiSticker(player, scope, pack, sticker).thenApply(result -> result.map(MediaAttachment::id));
+    }
+
     public void open(UUID player, UiScope scope) {
         media.openUiScope(player, scope);
     }
@@ -40,11 +51,20 @@ public final class Dev38Media {
         EnumSet<MediaKind> kinds = EnumSet.noneOf(MediaKind.class);
         if (images) kinds.add(MediaKind.IMAGE);
         if (gifs) kinds.add(MediaKind.GIF);
+        return input(player, scope, kinds);
+    }
+
+    public CompletableFuture<Optional<AttachmentInput>> voice(UUID player, UiScope scope) {
+        return input(player, scope, EnumSet.of(MediaKind.VOICE));
+    }
+
+    private CompletableFuture<Optional<AttachmentInput>> input(UUID player, UiScope scope, EnumSet<MediaKind> kinds) {
         return media.issueUiUpload(player, scope, kinds, MediaView.MAX_BYTES).thenApply(result -> result.flatMap(upload -> {
             var grant = upload.grant();
             EnumSet<MediaView.Format> formats = EnumSet.noneOf(MediaView.Format.class);
             if (upload.kinds().contains(MediaKind.IMAGE)) formats.addAll(EnumSet.of(MediaView.Format.PNG, MediaView.Format.JPEG, MediaView.Format.WEBP));
             if (upload.kinds().contains(MediaKind.GIF)) formats.add(MediaView.Format.GIF);
+            if (upload.kinds().contains(MediaKind.VOICE)) formats.add(MediaView.Format.WAV);
             try {
                 return Optional.of(new AttachmentInput(origin(grant.url()), grant.url().getRawPath(), grant.bearer(),
                         grant.expiresAt().toEpochMilli(), formats, upload.maximumBytes()));
@@ -65,8 +85,14 @@ public final class Dev38Media {
     }
 
     public CompletableFuture<Optional<MediaView>> view(UUID player, UiScope scope, UUID mediaId, String fallback, boolean animate) {
+        return view(player, scope, mediaId, fallback, animate, true, false);
+    }
+
+    public CompletableFuture<Optional<MediaView>> view(UUID player, UiScope scope, UUID mediaId, String fallback,
+                                                       boolean animate, boolean images, boolean voice) {
         if (!media.httpAvailable()) return CompletableFuture.completedFuture(Optional.empty());
-        return media.issueUiDownload(player, scope, mediaId, Dev38Media::canRender).thenApply(result -> result.flatMap(delivery -> {
+        return media.issueUiDownload(player, scope, mediaId, attachment ->
+                (attachment.mimeType().equals("audio/wav") ? voice : images) && canRender(attachment)).thenApply(result -> result.flatMap(delivery -> {
             var attachment = delivery.attachment();
             var grant = delivery.grant();
             try {
@@ -91,11 +117,11 @@ public final class Dev38Media {
 
     private static boolean canRender(MediaAttachment attachment) {
         MediaView.Format format = format(attachment);
-        return format != null && (format != MediaView.Format.WEBP || attachment.frames() == 1)
-                && attachment.width() > 0 && attachment.height() > 0
+        return format != null && attachment.size() > 0 && attachment.size() <= MediaView.MAX_BYTES
+                && (format == MediaView.Format.WAV || attachment.width() > 0 && attachment.height() > 0
                 && attachment.width() <= 4096 && attachment.height() <= 4096
                 && (long) attachment.width() * attachment.height() <= MediaView.MAX_PIXELS
-                && attachment.size() > 0 && attachment.size() <= MediaView.MAX_BYTES;
+                && (format != MediaView.Format.WEBP || attachment.frames() == 1));
     }
 
     private static MediaView.Format format(MediaAttachment attachment) {
@@ -104,6 +130,7 @@ public final class Dev38Media {
             case "image/jpeg" -> MediaView.Format.JPEG;
             case "image/webp" -> MediaView.Format.WEBP;
             case "image/gif" -> MediaView.Format.GIF;
+            case "audio/wav" -> MediaView.Format.WAV;
             default -> null;
         };
     }

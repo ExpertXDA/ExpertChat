@@ -7,6 +7,9 @@ provider: auto
 # Video is offered to compatible call participants. Screen sharing still requires client action.
 bridge-video: true
 
+# Server plugins that can receive call PCM after each player grants both permissions.
+bridge-speech-delegates: [ExpertMagic]
+
 # Independent proximity module. In a private call a player leaves proximity until the call ends.
 bridge-proximity: false
 bridge-proximity-radius: 48

@@ -182,7 +182,7 @@ public final class MediaService implements AutoCloseable {
     public CompletableFuture<Optional<Upload>> issueUiUpload(UUID player, UiScope scope, Set<MediaKind> formats, int maximumBytes) {
         Objects.requireNonNull(scope);
         Set<MediaKind> requested = Set.copyOf(formats);
-        if (requested.isEmpty() || !Set.of(MediaKind.IMAGE, MediaKind.GIF).containsAll(requested) || maximumBytes < 1) {
+        if (requested.isEmpty() || !Set.of(MediaKind.IMAGE, MediaKind.GIF, MediaKind.VOICE).containsAll(requested) || maximumBytes < 1) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         UiScope binding = boundScope(player, scope);
@@ -329,9 +329,18 @@ public final class MediaService implements AutoCloseable {
     }
 
     public CompletableFuture<Optional<MediaAttachment>> stageServerSticker(UUID player, String packId, String stickerId) {
+        return stageSticker(player, null, packId, stickerId);
+    }
+
+    public CompletableFuture<Optional<MediaAttachment>> stageUiSticker(UUID player, UiScope scope, String packId, String stickerId) {
+        UiScope binding = boundScope(player, Objects.requireNonNull(scope));
+        return binding == null ? CompletableFuture.completedFuture(Optional.empty()) : stageSticker(player, binding, packId, stickerId);
+    }
+
+    private CompletableFuture<Optional<MediaAttachment>> stageSticker(UUID player, UiScope scope, String packId, String stickerId) {
         return submit(() -> {
             synchronized (ticketLock) {
-                if (!admit(player, Instant.now())) return Optional.empty();
+                if (!scopeLive(player, scope) || !admit(player, Instant.now())) return Optional.empty();
             }
             var asset = usableSticker(player, packId, stickerId).orElse(null);
             if (asset == null || !allowed(() -> access.mayUpload(player, MediaKind.STICKER))) return Optional.empty();
@@ -344,7 +353,8 @@ public final class MediaService implements AutoCloseable {
                 MediaAttachment copy = new MediaAttachment(slot.id(), MediaKind.STICKER, metadata.mimeType(), metadata.size(),
                         metadata.width(), metadata.height(), metadata.frames(), metadata.durationMillis(), metadata.sha256(),
                         Instant.now().plus(settings.pendingTtl()));
-                store.complete(slot, copy, new MediaStore.StickerSource(packId, stickerId, asset.owner(), metadata.id()));
+                if (!scopeLive(player, scope)) return Optional.empty();
+                store.complete(slot, copy, new MediaStore.StickerSource(packId, stickerId, asset.owner(), metadata.id()), scope);
                 return Optional.of(copy);
             } finally {
                 store.fail(slot);
@@ -697,7 +707,11 @@ public final class MediaService implements AutoCloseable {
     private static MediaKind uploadKind(Ticket ticket, Path path) throws IOException {
         if (ticket.uiScope() == null) return ticket.kinds().iterator().next();
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-            return MediaInspector.fourCC(input.readNBytes(4), 0, "GIF8") ? MediaKind.GIF : MediaKind.IMAGE;
+            byte[] header = input.readNBytes(12);
+            if (MediaInspector.fourCC(header, 0, "GIF8")) return MediaKind.GIF;
+            if (MediaInspector.fourCC(header, 0, "OggS") || MediaInspector.fourCC(header, 8, "WAVE"))
+                return MediaKind.VOICE;
+            return MediaKind.IMAGE;
         }
     }
 

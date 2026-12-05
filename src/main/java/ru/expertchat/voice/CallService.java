@@ -100,6 +100,11 @@ public final class CallService implements Listener, AutoCloseable {
                 throw new IllegalArgumentException("bridge-proximity-radius must be between 1 and 256");
             settings = CallSettings.read(yaml);
             allocations.configure(settings);
+            List<String> delegates = yaml.contains("bridge-speech-delegates")
+                    ? yaml.getStringList("bridge-speech-delegates") : List.of("ExpertMagic");
+            if (delegates.size() > 8 || delegates.stream().anyMatch(name -> !name.matches("[a-zA-Z0-9_.-]{1,64}")))
+                throw new IllegalArgumentException("Invalid bridge-speech-delegates");
+            voice.speechDelegates(Set.copyOf(delegates));
             voice.video(yaml.getBoolean("bridge-video", true));
             voice.proximity(yaml.getBoolean("bridge-proximity", false) ? radius : 0);
             recheck();

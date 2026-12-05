@@ -22,6 +22,7 @@ permissions:
   expertchat.card.ender: {default: op}
   expertchat.card.details: {default: op}
   expertchat.format: {default: op}
+  expertchat.moderation.bypass: {default: false}
   expertchat.media.upload: {default: true}
   expertchat.channel.local.send: {default: true}
   expertchat.channel.local.read: {default: true}

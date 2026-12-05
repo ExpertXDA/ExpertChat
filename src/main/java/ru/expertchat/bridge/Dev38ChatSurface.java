@@ -31,6 +31,9 @@ public final class Dev38ChatSurface implements AutoCloseable {
     private static final ActionId LIFECYCLE = action("composer_lifecycle");
     private static final ActionId TOGGLE = action("composer_toggle");
     private static final ActionId PREFIX = action("composer_prefix");
+    private static final ActionId SELECT = action("composer_select");
+    private static final ActionId PHOTO = action("composer_photo");
+    private static final ActionId VOICE = action("composer_voice");
     private static final ActionId OPEN = action("composer_open");
     private static final ActionId ACCEPT = action("call_accept");
     private static final ActionId DECLINE = action("call_decline");
@@ -59,6 +62,12 @@ public final class Dev38ChatSurface implements AutoCloseable {
         void prefixMode(Player player);
 
         boolean open(Player player);
+
+        default String selected(Player player) { return ""; }
+        default List<UiDocument.Option> destinations(Player player) { return List.of(); }
+        default void select(Player player, String option) {}
+        default boolean canAttach(Player player, boolean voice) { return false; }
+        default void attach(Player player, boolean voice) {}
 
         default void composerActivity(Player player, boolean open) {}
 
@@ -304,6 +313,11 @@ public final class Dev38ChatSurface implements AutoCloseable {
             backend.toggle(player);
         } else if (PREFIX.equals(event.action()) && view.editing) {
             backend.prefixMode(player);
+        } else if (SELECT.equals(event.action()) && view.editing) {
+            backend.select(player, event.value());
+        } else if (view.editing && (PHOTO.equals(event.action()) || VOICE.equals(event.action()))) {
+            boolean voice = VOICE.equals(event.action());
+            if (backend.canAttach(player, voice)) backend.attach(player, voice);
         } else if (OPEN.equals(event.action()) && view.editing && !backend.open(player)) {
             player.sendMessage(Component.text(localize(player, "История доступна через /chat history.",
                     "Use /chat history to open chat history.")));
@@ -339,10 +353,31 @@ public final class Dev38ChatSurface implements AutoCloseable {
         var prefixButton = UiNodes.node("prefix", UiDocument.Kind.BUTTON)
                 .text(backend.isPrefixMode(player) ? "✓ " + prefix : prefix).action(PREFIX).build();
         var openButton = UiNodes.node("open", UiDocument.Kind.BUTTON).text("ExpertChat").action(OPEN).build();
+        if (supportsExpandedComposer(player)) {
+            var options = backend.destinations(player);
+            String selected = backend.selected(player);
+            String selection = options.stream().anyMatch(option -> option.value().equals(selected)) ? selected : "";
+            var choice = UiNodes.node("destination", UiDocument.Kind.DROPDOWN).action(SELECT)
+                    .text(ellipsize(channelLabel, 80)).choices(options, selection).build();
+            var voice = UiNodes.node("voice", UiDocument.Kind.BUTTON).action(VOICE)
+                    .text(localize(player, "Голосовое", "Voice note")).enabled(backend.canAttach(player, true)).build();
+            var photo = UiNodes.node("photo", UiDocument.Kind.BUTTON).action(PHOTO)
+                    .text(localize(player, "Фото", "Photo")).enabled(backend.canAttach(player, false)).build();
+            var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
+                    .tooltip(ChatSurface.SPLIT_TOOLBAR).chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
+                    .add(choice, openButton, voice, photo).build();
+            return new UiDocument(TEMPLATE, 37, root, UiDocument.Surface.CHAT_COMPOSER);
+        }
         var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
                 .chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
                 .add(channelButton, prefixButton, openButton).build();
         return new UiDocument(TEMPLATE, 33, root, UiDocument.Surface.CHAT_COMPOSER);
+    }
+
+    public boolean supportsExpandedComposer(Player player) {
+        return uis.capabilities(player.getUniqueId()).filter(peer -> peer.schema() >= 37
+                && peer.components().getOrDefault(UiDocument.Surface.CHAT_COMPOSER, java.util.Set.of())
+                .contains(UiDocument.Kind.DROPDOWN)).isPresent();
     }
 
     private void closeView(UUID player) {

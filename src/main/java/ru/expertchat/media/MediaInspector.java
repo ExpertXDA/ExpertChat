@@ -35,6 +35,10 @@ final class MediaInspector {
         }
         require(data.length == length, "Attachment changed while being read");
         if (kind == MediaKind.VOICE) {
+            if (fourCC(data, 0, "RIFF") && fourCC(data, 8, "WAVE")) {
+                long duration = pcmDuration(data);
+                return new MediaAttachment(id, kind, "audio/wav", length, 0, 0, 0, duration, digest(data), expiresAt);
+            }
             long duration = OggOpus.inspect(data, settings.maxAudioMillis());
             return new MediaAttachment(id, kind, "audio/ogg", length, 0, 0, 0, duration, digest(data), expiresAt);
         }
@@ -61,6 +65,18 @@ final class MediaInspector {
         Image verified = imageIo(data, image);
         return new MediaAttachment(id, kind, verified.mimeType(), length, verified.width(), verified.height(),
                 verified.frames(), 0, digest(data), expiresAt);
+    }
+
+    private long pcmDuration(byte[] data) throws IOException {
+        var wav = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        require(data.length > 44 && (data.length & 1) == 0 && wav.getInt(4) == data.length - 8
+                && fourCC(data, 12, "fmt ") && wav.getInt(16) == 16 && wav.getShort(20) == 1
+                && wav.getShort(22) == 1 && wav.getInt(24) == 16_000 && wav.getInt(28) == 32_000
+                && wav.getShort(32) == 2 && wav.getShort(34) == 16 && fourCC(data, 36, "data")
+                && wav.getInt(40) == data.length - 44, "Invalid voice note PCM format");
+        long duration = Math.ceilDiv(data.length - 44, 32);
+        require(duration <= Math.min(10_000, settings.maxAudioMillis()), "Voice note duration exceeds limits");
+        return duration;
     }
 
     private Image imageIo(byte[] data, Image image) throws IOException {

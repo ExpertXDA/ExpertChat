@@ -81,6 +81,7 @@ final class ChatService implements ExpertChatApi, Listener {
         Mark latest;
         long cardTime;
         UUID reply;
+        UUID composerPeer;
         List<ChatStorage.DirectPeer> directPeers = List.of();
     }
 
@@ -315,6 +316,7 @@ final class ChatService implements ExpertChatApi, Listener {
         Session session = session(player);
         finish(storage.channelSelection(player.getUniqueId(), id), ignored -> {
             if (session(player) == session) {
+                session.composerPeer = null;
                 session.preferences = session.preferences.set("channel", id).set("mode", Mode.TOGGLE.name());
                 config.tell(player, "channel", value.label());
                 presentation.selected(player);
@@ -324,9 +326,27 @@ final class ChatService implements ExpertChatApi, Listener {
 
     void setMode(Player player, Mode mode) {
         putPreference(player, "mode", mode.name(), () -> {
+            session(player).composerPeer = null;
             config.tell(player, "setting", "mode", mode.name());
             presentation.selected(player);
         });
+    }
+
+    UUID composerPeer(Player player) {
+        return loaded(player) ? session(player).composerPeer : null;
+    }
+
+    void selectDirect(Player player, UUID recipient) {
+        if (!ready(player)) return;
+        Player peer = Bukkit.getPlayer(recipient);
+        if (peer == null || !directAllowed(player, peer)) {
+            config.tell(player, "not-found");
+            return;
+        }
+        session(player).composerPeer = recipient;
+        rememberDirect(player, peer);
+        config.tell(player, "channel", "@" + peer.getName());
+        presentation.selected(player);
     }
 
     private Selection routeInput(Player author, String raw) {
@@ -572,13 +592,13 @@ final class ChatService implements ExpertChatApi, Listener {
             return null;
         }
         Component textBody = nativeBody == null ? formatting.playerInput(author, text) : nativeBody;
-        if (!filter(text, PLAIN.serialize(textBody))) {
+        if (!filter(author, text, PLAIN.serialize(textBody))) {
             config.tell(author, "filtered");
             return null;
         }
         long now = System.currentTimeMillis();
         Session session = session(author);
-        if (!rateAllowed(session, route, kind, text, now)) {
+        if (!author.hasPermission("expertchat.moderation.bypass") && !rateAllowed(session, route, kind, text, now)) {
             config.tell(author, "slow");
             return null;
         }
@@ -645,7 +665,7 @@ final class ChatService implements ExpertChatApi, Listener {
         return Normalizer.normalize(text.strip(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
     }
 
-    private boolean filter(String raw, String visible) {
+    private boolean filter(Player author, String raw, String visible) {
         var settings = config.settings();
         int length = raw.codePointCount(0, raw.length());
         if (length > settings.getInt("chat.max-length") || raw.codePoints().anyMatch(
@@ -653,6 +673,7 @@ final class ChatService implements ExpertChatApi, Listener {
                         || character >= 0x202A && character <= 0x202E || character >= 0x2066 && character <= 0x2069)) {
             return false;
         }
+        if (author.hasPermission("expertchat.moderation.bypass")) return true;
         String lower = normalize(visible);
         if (!settings.getBoolean("moderation.allow-links") && (LINK.matcher(lower).find() || LINK.matcher(normalize(raw)).find())) {
             return false;
@@ -689,12 +710,19 @@ final class ChatService implements ExpertChatApi, Listener {
         }
 
         String original = PLAIN.serialize(event.message());
-        Selection selection = routeInput(author, original);
-        Draft draft = draft(author, selection.text);
+        UUID recipient = composerPeer(author);
+        Player peer = recipient == null ? null : Bukkit.getPlayer(recipient);
+        if (recipient != null && peer == null) {
+            config.tell(author, "not-found");
+            return;
+        }
+        Selection selection = recipient == null ? routeInput(author, original) : null;
+        Draft draft = draft(author, selection == null ? original : selection.text);
+        Route route = selection == null ? route(author, peer) : route(selection.channel);
         Component originalBody = draft.text.equals(original) && !author.hasPermission("expertchat.format") ? event.message() : null;
-        Plan plan = prepare(author, route(selection.channel), draft, originalBody, null, UUID.randomUUID(),
+        Plan plan = prepare(author, route, draft, originalBody, null, UUID.randomUUID(),
                 draft.cardType == null ? Content.TEXT : Content.CARD, null, viewers::contains);
-        boolean sendToConsole = echoConsole;
+        boolean sendToConsole = recipient == null && echoConsole;
         finish(publish(plan, pending -> deliver(pending, false, sendToConsole)), ignored -> {}, () -> {
             if (author.isOnline()) config.tell(author, "unavailable");
         });
@@ -1060,7 +1088,7 @@ final class ChatService implements ExpertChatApi, Listener {
             return CompletableFuture.completedFuture(0);
         }
         Component body = formatting.playerInput(player, text);
-        if (text.isBlank() || !filter(text, PLAIN.serialize(body))) {
+        if (text.isBlank() || !filter(player, text, PLAIN.serialize(body))) {
             config.tell(player, "filtered");
             return CompletableFuture.completedFuture(0);
         }

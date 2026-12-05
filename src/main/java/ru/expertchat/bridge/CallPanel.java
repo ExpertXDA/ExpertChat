@@ -45,8 +45,10 @@ public final class CallPanel implements AutoCloseable {
         List<String> labels = List.of();
         List<String> invitees = List.of();
         boolean picker;
+        boolean fromMessenger;
         boolean viewingVideo;
         boolean canFloatVideo;
+        boolean videoControls;
         UUID videoChannel;
         UUID nativeAudioChannel;
         String search = "";
@@ -68,18 +70,22 @@ public final class CallPanel implements AutoCloseable {
         if (!calls.available() || !player.hasPermission("expertchat.call")) return false;
         var peer = uis.capabilities(player.getUniqueId());
         if (peer.isEmpty()) return false;
-        if (windows.containsKey(player.getUniqueId())) return true;
+        UUID id = player.getUniqueId();
+        var previous = windows.get(id);
+        if (previous != null && isCallScreen(id, previous)) return true;
         var window = new Window();
+        window.fromMessenger = messenger.isOpen(player);
         refreshView(player, window);
         var document = document(player, window);
         if (!peer.get().supports(document)) return false;
-        messenger.close(player);
         try {
-            window.session = owner.open(player.getUniqueId(), document);
+            window.session = window.fromMessenger ? messenger.openChild(player, document).orElse(null)
+                    : owner.open(id, document);
         } catch (IllegalStateException unavailable) {
             return false;
         }
-        windows.put(player.getUniqueId(), window);
+        if (window.session == null) return false;
+        windows.put(id, window);
         return true;
     }
 
@@ -88,13 +94,19 @@ public final class CallPanel implements AutoCloseable {
             var window = windows.get(id);
             var player = Bukkit.getPlayer(id);
             if (window == null) continue;
-            if (player == null || !player.hasPermission("expertchat.call") || !calls.available()) {
+            if (!isCallScreen(id, window)) {
+                windows.remove(id, window);
+            } else if (player == null || !player.hasPermission("expertchat.call") || !calls.available()) {
                 windows.remove(id);
                 owner.close(id, window.session);
             } else if (refreshView(player, window)) {
                 update(player, window);
             }
         }
+    }
+
+    private boolean isCallScreen(UUID player, Window window) {
+        return owner.document(player, window.session).filter(document -> PAGE.equals(document.template())).isPresent();
     }
 
     private boolean refreshView(Player player, Window window) {
@@ -111,13 +123,16 @@ public final class CallPanel implements AutoCloseable {
         boolean audioChanged = !Objects.equals(window.nativeAudioChannel, audio);
         window.nativeAudioChannel = audio;
         boolean videoChanged = !Objects.equals(window.videoChannel, video);
+        boolean controls = video != null && capabilities.filter(peer -> peer.schema() >= 37).isPresent();
+        boolean controlsChanged = window.videoControls != controls;
+        window.videoControls = controls;
         if (videoChanged) window.viewingVideo = false;
         window.videoChannel = video;
         var labels = room.participants().stream().map(member -> member.id() == null ? "" : voiceRoute.apply(member.id())).toList();
         boolean wasPicking = window.picker;
         if (window.picker && (room.invited() || room.id() != null && (!room.group() || !room.organizer()))) window.picker = false;
         var invitees = window.picker ? candidates(player, room, window.search) : List.<String>of();
-        boolean changed = audioChanged || videoChanged || !room.equals(window.room) || !labels.equals(window.labels)
+        boolean changed = controlsChanged || audioChanged || videoChanged || !room.equals(window.room) || !labels.equals(window.labels)
                 || !invitees.equals(window.invitees) || wasPicking != window.picker;
         window.room = room;
         window.labels = labels;
@@ -188,7 +203,7 @@ public final class CallPanel implements AutoCloseable {
 
     private UiDocument document(Player player, Window window) {
         var room = window.room;
-        if (room.id() == null && !room.invited() && !window.picker) return idleDocument(player);
+        if (room.id() == null && !room.invited() && !window.picker) return idleDocument(player, window);
         int bodyHeight = Math.clamp(room.participants().size() * 29, 8, 87);
         if (window.picker) {
             int eligible = window.search.isEmpty() ? window.invitees.size() : candidates(player, room, "").size();
@@ -196,7 +211,8 @@ public final class CallPanel implements AutoCloseable {
         }
         boolean showVideo = !window.picker && window.viewingVideo && window.videoChannel != null;
         if (showVideo) bodyHeight = Math.min(bodyHeight, 58);
-        int height = bodyHeight + 44 + (showVideo ? 96 : 0);
+        boolean showShare = !window.picker && window.videoControls;
+        int height = bodyHeight + 44 + (showVideo ? 96 : 0) + (showShare ? 18 : 0);
         var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
                 .text(word(player, "Звонки", "Calls")).tooltip(COMPACT_WINDOW)
                 .presentation(messenger.presentation(player));
@@ -207,17 +223,24 @@ public final class CallPanel implements AutoCloseable {
                 : word(player, "Личный звонок", "Direct call");
         boolean canWatch = !window.picker && window.videoChannel != null;
         if (canWatch && room.group()) headline = word(player, "Группа", "Group") + " · " + room.participants().size();
-        root.add(text("call-headline", headline, 8, 7, WIDTH - (canWatch ? 132 : 82), 12), UiNodes.node("chats", BUTTON)
+        int watchLeft = WIDTH - (window.fromMessenger ? 58 : 117);
+        int headlineWidth = canWatch ? watchLeft - 15 : WIDTH - (window.fromMessenger ? 16 : 82);
+        root.add(text("call-headline", headline, 8, 7, headlineWidth, 12));
+        if (!window.fromMessenger) root.add(UiNodes.node("chats", BUTTON)
                 .at(WIDTH - 67, 5).size(59, 14).text(word(player, "Чаты", "Chats")).action(action("chats")).build());
         if (canWatch) {
-            root.add(UiNodes.node("watch", BUTTON).at(WIDTH - 117, 5).size(46, 14)
-                    .text(window.viewingVideo ? word(player, "Скрыть", "Hide") : word(player, "Видео", "Video"))
+            root.add(UiNodes.node("watch", BUTTON).at(watchLeft, 5).size(46, 14)
+                    .text(window.viewingVideo ? word(player, "Скрыть", "Hide") : word(player, "Смотреть", "Watch"))
                     .action(action("watch")).build());
         }
         if (showVideo) {
             root.add(UiNodes.node("call-video", LIVE_VIDEO).at(8, bodyHeight + 24).size(WIDTH - 16, 92)
                     .text(word(player, "Нет активного видео", "No live video"))
                     .liveVideo(new UiLiveVideo(window.videoChannel, null, window.canFloatVideo)).build());
+        }
+        if (showShare) {
+            root.add(UiNodes.node("share-video", LIVE_VIDEO).at(8, height - 38).size(WIDTH - 16, 18)
+                    .tooltip(UiLiveVideo.SHARE_BUTTON).liveVideo(new UiLiveVideo(window.videoChannel)).build());
         }
         if (window.picker) {
             root.add(UiNodes.node("find", SEARCH).at(8, 24).size(WIDTH - 16, 14).text(window.search)
@@ -263,11 +286,12 @@ public final class CallPanel implements AutoCloseable {
             controls.add(button("leave", word(player, "Выйти", "Leave"), 46));
             if (room.organizer()) controls.add(button("end", word(player, "Завершить", "End call"), 74));
         }
-        int schema = window.nativeAudioChannel != null ? 36 : showVideo ? (window.canFloatVideo ? 35 : 34) : 33;
+        int schema = showShare ? 37 : window.nativeAudioChannel != null ? 36
+                : showVideo ? (window.canFloatVideo ? 35 : 34) : 33;
         return new UiDocument(PAGE, schema, root.add(controls.build()).build());
     }
 
-    private UiDocument idleDocument(Player player) {
+    private UiDocument idleDocument(Player player, Window window) {
         var style = messenger.presentation(player);
         var handset = new UiCanvas.Mark("handset", UiCanvas.Shape.PATH, List.of(
                 new UiCanvas.Point(.29, .15), new UiCanvas.Point(.17, .23), new UiCanvas.Point(.20, .41),
@@ -281,12 +305,12 @@ public final class CallPanel implements AutoCloseable {
                 UiNodes.node("call-icon", CANVAS).at(4, 0).size(15, 15)
                         .canvas(new UiCanvas.Scene(List.of(handset))).build(),
                 text("call-headline", word(player, "Нет активного звонка", "No active call"), 24, 3, 111, 12),
-                UiNodes.node("chats", BUTTON).at(139, 0).size(43, 15)
-                        .text(word(player, "‹ Чаты", "‹ Chats")).action(action("chats")).build(),
                 UiNodes.node("start-direct", BUTTON).at(4, 21).size(86, 17).buttonState(true)
                         .text(word(player, "Позвонить", "Call a player")).action(action("start-direct")).build(),
                 UiNodes.node("group", BUTTON).at(96, 21).size(86, 17)
                         .text(word(player, "Создать группу", "Start group")).action(action("group")).build());
+        if (!window.fromMessenger) root.add(UiNodes.node("chats", BUTTON).at(139, 0).size(43, 15)
+                .text(word(player, "‹ Чаты", "‹ Chats")).action(action("chats")).build());
         return new UiDocument(PAGE, 33, root.build());
     }
 

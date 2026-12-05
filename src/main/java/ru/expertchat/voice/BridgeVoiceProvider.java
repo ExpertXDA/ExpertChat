@@ -37,6 +37,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
     private final Map<UUID, UUID> memberships = new HashMap<>();
     private Multimedia.Owner owner;
     private boolean video;
+    private Set<String> speechDelegates = Set.of();
     private double proximityRadius;
     private Channel proximity;
     private final Set<UUID> nearby = new HashSet<>();
@@ -61,6 +62,20 @@ final class BridgeVoiceProvider implements VoiceProvider {
     }
 
     @Override public boolean canJoin(Player player) { return true; }
+    @Override public void speechDelegates(Set<String> plugins) {
+        speechDelegates = Set.copyOf(plugins);
+        rooms.values().forEach(room -> applySpeechDelegates(room.audio()));
+        if (proximity != null) applySpeechDelegates(proximity);
+    }
+
+    private void applySpeechDelegates(Channel channel) {
+        try {
+            channel.speechDelegates(speechDelegates);
+        } catch (LinkageError | UnsupportedOperationException olderBridge) {
+            // Call audio works with the earlier SDK.
+        }
+    }
+
     @Override public void video(boolean enabled) {
         if (video && !enabled) rooms.replaceAll((id, room) -> {
             if (room.video() != null) room.video().close();
@@ -123,8 +138,10 @@ final class BridgeVoiceProvider implements VoiceProvider {
 
     private void grantProximity(UUID id, boolean canSpeak) {
         if (owner == null) owner = service.owner(plugin.getName());
-        if (proximity == null)
+        if (proximity == null) {
             proximity = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, proximityRadius, 1));
+            applySpeechDelegates(proximity);
+        }
         proximity.access(id, new Access(canSpeak, true), callPolicy.ignoredPublishers(id));
         nearby.add(id);
     }
@@ -143,6 +160,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         if (owner == null) owner = service.owner(plugin.getName());
         var audio = owner.open(VOICE);
         try {
+            applySpeechDelegates(audio);
             var room = new Room(audio, video ? owner.open(VIDEO) : null);
             rooms.put(audio.id(), room);
             return audio.id();
