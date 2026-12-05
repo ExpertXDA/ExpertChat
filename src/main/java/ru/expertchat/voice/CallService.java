@@ -131,8 +131,9 @@ public final class CallService implements Listener, AutoCloseable {
         }
         var roster = call.members.keySet().stream().map(member -> {
             Player player = online(member);
-            boolean visible = player != null && viewer.canSee(player);
-            return new Participant(visible ? member : null, visibleName(viewer, member), member.equals(call.organizer));
+            boolean visible = player != null && (viewer.canSee(player) || call.members.get(member).moderator());
+            return new Participant(visible ? member : null, visible ? player.getName() : UNKNOWN_MEMBER.localized(viewer),
+                    member.equals(call.organizer));
         }).toList();
         return new RoomView(call.id, call.kind == Kind.GROUP, id.equals(call.organizer), false, "", roster);
     }
@@ -312,7 +313,7 @@ public final class CallService implements Listener, AutoCloseable {
             return;
         }
         String participants = String.join(", ", call.members.keySet().stream()
-                .map(member -> visibleName(player, member) + (member.equals(call.organizer) ? " ★" : ""))
+                .map(member -> callName(call, player, member) + (member.equals(call.organizer) ? " ★" : ""))
                 .toList());
         STATUS.send(player, Duration.between(call.started, Instant.now()).toSeconds(), participants);
     }
@@ -321,15 +322,80 @@ public final class CallService implements Listener, AutoCloseable {
         ADMIN_STATUS.send(sender, available(), calls.size(), byInvitee.size());
     }
 
-    void adminEnd(CommandSender sender, Player member) {
+    void adminList(CommandSender sender) {
+        if (calls.isEmpty()) {
+            NO_CALL.send(sender);
+            return;
+        }
+        calls.values().stream().sorted(java.util.Comparator.comparing(call -> call.started)).forEach(call ->
+                ADMIN_ROOM.send(sender, call.id, call.members.keySet().stream()
+                        .map(this::online).filter(Objects::nonNull).map(Player::getName).toList()));
+    }
+
+    void adminJoin(Player moderator, String target) {
+        ActiveCall call = adminRoom(target);
+        if (call == null) {
+            NO_CALL.send(moderator);
+            return;
+        }
+        if (!eligible(moderator, true)) return;
+        if (byMember.containsKey(moderator.getUniqueId())) {
+            BUSY.send(moderator);
+            return;
+        }
+        call.members.keySet().forEach(id -> {
+            Player member = online(id);
+            if (member != null) ADMIN_JOINING.send(member, moderator.getName());
+        });
+        if (join(call, moderator, true)) {
+            plugin.getLogger().info("Call moderation join " + moderator.getUniqueId() + " " + call.id);
+            status(moderator);
+        } else {
+            broadcast(call, ADMIN_JOIN_FAILED);
+            ADMIN_JOIN_FAILED.send(moderator);
+        }
+    }
+
+    void adminKick(CommandSender sender, String name) {
+        Player member = plugin.getServer().getPlayerExact(name);
         ActiveCall call = member == null ? null : byMember.get(member.getUniqueId());
+        if (call == null) {
+            NO_CALL.send(sender);
+            return;
+        }
+        removeMember(call, member.getUniqueId(), false, true, Outcome.CANCELLED, ADMIN_REMOVED);
+        plugin.getLogger().info("Call moderation kick " + sender.getName() + " " + call.id + " " + member.getUniqueId());
+        ADMIN_KICKED.send(sender, member.getName());
+    }
+
+    void adminEnd(CommandSender sender, String target) {
+        ActiveCall call = adminRoom(target);
         if (call == null) {
             NO_CALL.send(sender);
             return;
         }
         broadcast(call, ADMIN_ENDED);
         finish(call, Outcome.CANCELLED);
+        plugin.getLogger().info("Call moderation end " + sender.getName() + " " + call.id);
         ADMIN_ENDED.send(sender);
+    }
+
+    private ActiveCall adminRoom(String target) {
+        Player player = plugin.getServer().getPlayerExact(target);
+        if (player != null) return byMember.get(player.getUniqueId());
+        try {
+            return calls.get(UUID.fromString(target));
+        } catch (IllegalArgumentException invalidId) {
+            return null;
+        }
+    }
+
+    List<String> adminTargets(boolean membersOnly) {
+        var targets = new ArrayList<String>();
+        byMember.keySet().stream().map(this::online).filter(Objects::nonNull)
+                .map(Player::getName).forEach(targets::add);
+        if (!membersOnly) calls.keySet().stream().map(UUID::toString).forEach(targets::add);
+        return targets;
     }
 
     Player target(CommandSender sender, String name) {
@@ -489,6 +555,10 @@ public final class CallService implements Listener, AutoCloseable {
     }
 
     private boolean join(ActiveCall call, Player player) {
+        return join(call, player, false);
+    }
+
+    private boolean join(ActiveCall call, Player player, boolean moderator) {
         UUID id = player.getUniqueId();
         if (byMember.containsKey(id)) {
             return false;
@@ -502,7 +572,7 @@ public final class CallService implements Listener, AutoCloseable {
                 return false;
             }
             recoveries.remove(id);
-            call.members.put(id, new Membership(before.group()));
+            call.members.put(id, new Membership(before.group(), moderator));
             call.everJoined.add(id);
             byMember.put(id, call);
             return true;
@@ -556,7 +626,7 @@ public final class CallService implements Listener, AutoCloseable {
         if (message != null) {
             notify(id, message);
         }
-        if (call.kind == Kind.PERSONAL || call.members.isEmpty()) {
+        if (call.members.isEmpty() || call.kind == Kind.PERSONAL && !member.moderator()) {
             finish(call, outcome);
             return;
         }
@@ -757,6 +827,12 @@ public final class CallService implements Listener, AutoCloseable {
         return player != null && viewer.canSee(player) ? player.getName() : UNKNOWN_MEMBER.localized(viewer);
     }
 
+    private String callName(ActiveCall call, Player viewer, UUID id) {
+        var member = call.members.get(id);
+        Player player = online(id);
+        return member != null && member.moderator() && player != null ? player.getName() : visibleName(viewer, id);
+    }
+
     private static final class ActiveCall {
         final UUID id = UUID.randomUUID();
         final Kind kind;
@@ -781,7 +857,7 @@ public final class CallService implements Listener, AutoCloseable {
         }
     }
 
-    private record Membership(UUID previousGroup) {
+    private record Membership(UUID previousGroup, boolean moderator) {
     }
 
     private record Recovery(UUID callGroup, UUID previousGroup, boolean reconnect, Instant expires) {

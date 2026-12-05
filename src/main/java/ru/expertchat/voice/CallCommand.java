@@ -69,10 +69,22 @@ final class CallCommand implements TabExecutor {
     private void admin(CommandSender sender, String[] args) {
         if (!sender.hasPermission(ADMIN_PERMISSION)) {
             CallMessages.NO_PERMISSION.send(sender);
-        } else if (args.length == 3 && args[1].equalsIgnoreCase("end")) {
-            calls.adminEnd(sender, calls.target(sender, args[2]));
-        } else {
+        } else if (args.length < 2 || args[1].equalsIgnoreCase("status")) {
             calls.adminStatus(sender);
+        } else if (args.length == 2 && args[1].equalsIgnoreCase("list")) {
+            calls.adminList(sender);
+        } else if (args.length == 3) {
+            switch (args[1].toLowerCase(Locale.ROOT)) {
+                case "join" -> {
+                    if (sender instanceof Player player) calls.adminJoin(player, args[2]);
+                    else CallMessages.ONLY_PLAYERS.send(sender);
+                }
+                case "kick" -> calls.adminKick(sender, args[2]);
+                case "end" -> calls.adminEnd(sender, args[2]);
+                default -> CallMessages.ADMIN_HELP.send(sender);
+            }
+        } else {
+            CallMessages.ADMIN_HELP.send(sender);
         }
     }
 
@@ -93,10 +105,10 @@ final class CallCommand implements TabExecutor {
         }
         if (admin && args[0].equalsIgnoreCase("admin")) {
             if (args.length == 2) {
-                return matches(List.of("status", "end"), args[1]);
+                return matches(List.of("status", "list", "join", "kick", "end"), args[1]);
             }
-            if (args.length == 3 && args[1].equalsIgnoreCase("end")) {
-                return matches(calls.visiblePlayers(sender), args[2]);
+            if (args.length == 3 && List.of("join", "kick", "end").contains(args[1].toLowerCase(Locale.ROOT))) {
+                return matches(calls.adminTargets(args[1].equalsIgnoreCase("kick")), args[2]);
             }
         }
         if (player && args.length == 2 && List.of("player", "invite", "cancel", "kick", "transfer").contains(args[0].toLowerCase(Locale.ROOT))) {

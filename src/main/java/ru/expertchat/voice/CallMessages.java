@@ -55,6 +55,13 @@ enum CallMessages {
     UNKNOWN_MEMBER("Hidden player", "Скрытый игрок"),
     ADMIN_STATUS("Voice groups ready: %s. Calls: %s. Invitations: %s.", "Голосовые группы доступны: %s. Звонков: %s. Приглашений: %s."),
     ADMIN_ENDED("Call ended by a moderator.", "Модератор завершил звонок."),
+    ADMIN_HELP("/call admin list, /call admin join <player or ID>, /call admin kick <player>, /call admin end <player or ID>",
+            "/call admin list, /call admin join <игрок или ID>, /call admin kick <игрок>, /call admin end <игрок или ID>"),
+    ADMIN_ROOM("%s · %s", "%s · %s"),
+    ADMIN_JOINING("Moderator %s is joining this call.", "Модератор %s входит в звонок."),
+    ADMIN_JOIN_FAILED("The moderator could not join this call.", "Модератору не удалось войти в звонок."),
+    ADMIN_REMOVED("A moderator removed you from the call.", "Модератор исключил тебя из звонка."),
+    ADMIN_KICKED("Removed %s from the call.", "Игрок %s исключён из звонка."),
     HELP("/call <player>, /call group, /call accept, /call decline, /call cancel, /call invite <player>, /call leave, /call end, /call kick <player>, /call transfer <player>, /call status",
             "/call <игрок>, /call group, /call accept, /call decline, /call cancel, /call invite <игрок>, /call leave, /call end, /call kick <игрок>, /call transfer <игрок>, /call status");
 

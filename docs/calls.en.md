@@ -31,7 +31,10 @@ Participants join an isolated SVC group for the duration of the call. On exit, E
 | `/call leave`, `/call end` | Leave or end the call |
 | `/call kick <player>`, `/call transfer <player>` | Remove a participant or transfer organizer rights |
 | `/call status` | See the roster and elapsed time |
-| `/call admin status`, `/call admin end <player>` | Check the voice integration or end a call as a server moderator |
+| `/call admin status`, `/call admin list` | Check voice integration or list active calls and their IDs |
+| `/call admin join <player or ID>` | Join a call and notify its participants |
+| `/call admin kick <player>` | Remove a participant |
+| `/call admin end <player or ID>` | End a call |
 
 Group management requires the organizer role. The admin commands require `expertchat.call.admin`. Use `/expertchat:call` if another plugin owns `/call`.
 
