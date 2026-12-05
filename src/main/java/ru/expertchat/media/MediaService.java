@@ -121,6 +121,11 @@ public final class MediaService implements AutoCloseable {
         return ready && !closed.get();
     }
 
+    public String httpsPin() {
+        String fragment = settings.publicBase().getRawFragment();
+        return fragment == null ? "" : fragment.substring("spki-".length());
+    }
+
     public boolean httpAvailable() {
         return available() && http != null;
     }

@@ -354,19 +354,22 @@ public final class Dev38ChatSurface implements AutoCloseable {
                 .text(backend.isPrefixMode(player) ? "✓ " + prefix : prefix).action(PREFIX).build();
         var openButton = UiNodes.node("open", UiDocument.Kind.BUTTON).text("ExpertChat").action(OPEN).build();
         if (supportsExpandedComposer(player)) {
+            boolean icons = uis.capabilities(player.getUniqueId()).filter(peer -> peer.schema() >= 38).isPresent();
             var options = backend.destinations(player);
             String selected = backend.selected(player);
             String selection = options.stream().anyMatch(option -> option.value().equals(selected)) ? selected : "";
             var choice = UiNodes.node("destination", UiDocument.Kind.DROPDOWN).action(SELECT)
                     .text(ellipsize(channelLabel, 80)).choices(options, selection).build();
             var voice = UiNodes.node("voice", UiDocument.Kind.BUTTON).action(VOICE)
-                    .text(localize(player, "Голосовое", "Voice note")).enabled(backend.canAttach(player, true)).build();
+                    .text(localize(player, "Записать голосовое", "Record voice note")).tooltip(icons ? "bridge.icon/1:microphone" : "").enabled(backend.canAttach(player, true)).build();
             var photo = UiNodes.node("photo", UiDocument.Kind.BUTTON).action(PHOTO)
-                    .text(localize(player, "Фото", "Photo")).enabled(backend.canAttach(player, false)).build();
+                    .text(localize(player, "Фото", "Photo")).tooltip(icons ? "bridge.icon/1:photo" : "").enabled(backend.canAttach(player, false)).build();
             var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
                     .tooltip(ChatSurface.SPLIT_TOOLBAR).chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
                     .add(choice, openButton, voice, photo).build();
-            return new UiDocument(TEMPLATE, 37, root, UiDocument.Surface.CHAT_COMPOSER);
+            int schema = media.values().stream().anyMatch(view -> view.origin().getRawFragment() != null)
+                    ? MediaView.PINNED_HTTPS_SCHEMA : 37;
+            return new UiDocument(TEMPLATE, schema, root, UiDocument.Surface.CHAT_COMPOSER);
         }
         var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
                 .chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))

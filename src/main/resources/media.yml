@@ -7,6 +7,7 @@ http:
   bind: '127.0.0.1'
   port: 8789
   # Внешний HTTPS origin без пути. Клиент отправляет Authorization заголовок сам.
+  # For a self-signed certificate, append #spki- followed by the SHA-256 of its public key.
   public-base: 'https://media.example.org'
   workers: 3
   grant-seconds: 30

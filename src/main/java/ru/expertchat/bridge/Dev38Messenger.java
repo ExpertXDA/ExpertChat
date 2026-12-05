@@ -159,7 +159,8 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         String selected = backend.selectedConversation(player);
         var initial = available.stream().filter(entry -> entry.id().equals(selected)).findFirst().orElse(available.getFirst());
         var window = new Window(initial.id());
-        window.mediaAvailable = media != null && media.httpAvailable();
+        window.schema = client.get().schema();
+        window.mediaAvailable = media != null && media.httpAvailable(id);
         window.stickersAvailable = media != null && media.stickersAvailable();
         var document = layout.messenger(player, window, available, initial);
         if (!client.get().supports(document)) return false;
@@ -366,6 +367,14 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 }
                 case "attach-photo" -> selectInput(player, window, UploadKind.PHOTO);
                 case "attach-voice" -> selectInput(player, window, UploadKind.VOICE);
+                case "attach-expressions" -> expressions(player, window);
+                case "expression-emoji" -> selectExpressions(player, window);
+                case "expression-gif" -> {
+                    if (window.uploadKind != UploadKind.GIF) selectInput(player, window, UploadKind.GIF);
+                }
+                case "expression-sticker" -> {
+                    if (window.uploadKind != UploadKind.STICKER) selectInput(player, window, UploadKind.STICKER);
+                }
                 case "attach-gif" -> selectInput(player, window, UploadKind.GIF);
                 case "attach-sticker" -> selectInput(player, window, UploadKind.STICKER);
                 case "sticker-prev" -> stickerPage(player, window, -1);
@@ -717,7 +726,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     private void selectInput(Player player, Window window, UploadKind kind) {
         if (media == null || !hasMediaButtons(player) || window.edit != null || window.attachment != null
-                || (kind == UploadKind.STICKER ? !media.stickersAvailable() : !media.httpAvailable())) return;
+                || (kind == UploadKind.STICKER ? !media.stickersAvailable() : !media.httpAvailable(player.getUniqueId()))) return;
         var target = conversation(player, window).orElse(null);
         if (target == null || !target.writable()) return;
         if (window.uploadKind == kind) {
@@ -730,6 +739,23 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         window.uploadKind = kind;
         if (kind == UploadKind.STICKER) loadStickers(player, window, 1);
         else renewInput(player, window, target);
+        scheduleRender(player, window);
+    }
+
+    private void expressions(Player player, Window window) {
+        if (window.schema < 38 || window.edit != null || window.attachment != null) return;
+        if (window.uploadKind != null && window.uploadKind.expressions()) {
+            closePicker(window);
+            scheduleRender(player, window);
+            return;
+        }
+        selectExpressions(player, window);
+    }
+
+    private void selectExpressions(Player player, Window window) {
+        if (window.schema < 38 || window.edit != null || window.attachment != null || !canWrite(player, window)) return;
+        closePicker(window);
+        window.uploadKind = UploadKind.EMOJI;
         scheduleRender(player, window);
     }
 
@@ -815,7 +841,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     private void renewInput(Player player, Window window, Conversation conversation) {
         if (media == null || !conversation.writable() || window.inputPending
-                || window.uploadKind == null || window.uploadKind == UploadKind.STICKER) return;
+                || window.uploadKind == null || (window.uploadKind == UploadKind.STICKER || window.uploadKind == UploadKind.EMOJI)) return;
         UUID id = player.getUniqueId();
         var scope = mediaScope(window);
         long revision = window.uploadRevision;
@@ -855,7 +881,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void visibleMedia(Player player, Window window, MeasuredList.Visible visible) {
-        if (media == null || !media.httpAvailable()) return;
+        if (media == null || !media.httpAvailable(player.getUniqueId())) return;
         boolean images = Boolean.parseBoolean(backend.preference(player, "showimages", "true"));
         boolean voice = hasMediaButtons(player);
         if (!images && !voice) return;
@@ -1005,11 +1031,13 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     enum UploadKind {
-        PHOTO("IMAGE"), VOICE("VOICE"), GIF("GIF"), STICKER("STICKER");
+        PHOTO("IMAGE"), VOICE("VOICE"), GIF("GIF"), STICKER("STICKER"), EMOJI("");
 
         final String content;
 
         UploadKind(String content) { this.content = content; }
+
+        boolean expressions() { return this == EMOJI || this == GIF || this == STICKER; }
     }
 
     static final class Window {
@@ -1046,6 +1074,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         UploadKind uploadKind;
         long uploadRevision;
         boolean inputPending;
+        int schema = 37;
         boolean mediaAvailable;
         boolean stickersAvailable;
         MediaService.StickerCatalogPage stickerCatalog;

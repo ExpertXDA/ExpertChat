@@ -18,12 +18,16 @@ import java.util.concurrent.CompletableFuture;
 /** The dev.38 client receives short HTTPS leases and typed image metadata through Bridge UI. */
 public final class Dev38Media {
     private final MediaService media;
+    private final java.util.function.Predicate<UUID> pinnedHttps;
 
-    public Dev38Media(MediaService media) {
+    public Dev38Media(MediaService media, java.util.function.Predicate<UUID> pinnedHttps) {
         this.media = Objects.requireNonNull(media);
+        this.pinnedHttps = Objects.requireNonNull(pinnedHttps);
     }
 
-    boolean httpAvailable() { return media.httpAvailable(); }
+    public boolean httpAvailable(UUID player) {
+        return media.httpAvailable() && (media.httpsPin().isEmpty() || pinnedHttps.test(player));
+    }
     boolean stickersAvailable() { return media.available(); }
 
     CompletableFuture<MediaService.StickerCatalogPage> stickers(UUID player, int page) {
@@ -47,7 +51,7 @@ public final class Dev38Media {
     }
 
     public CompletableFuture<Optional<AttachmentInput>> input(UUID player, UiScope scope, boolean images, boolean gifs) {
-        if (!media.httpAvailable() || (!images && !gifs)) return CompletableFuture.completedFuture(Optional.empty());
+        if (!httpAvailable(player) || (!images && !gifs)) return CompletableFuture.completedFuture(Optional.empty());
         EnumSet<MediaKind> kinds = EnumSet.noneOf(MediaKind.class);
         if (images) kinds.add(MediaKind.IMAGE);
         if (gifs) kinds.add(MediaKind.GIF);
@@ -59,6 +63,7 @@ public final class Dev38Media {
     }
 
     private CompletableFuture<Optional<AttachmentInput>> input(UUID player, UiScope scope, EnumSet<MediaKind> kinds) {
+        if (!httpAvailable(player)) return CompletableFuture.completedFuture(Optional.empty());
         return media.issueUiUpload(player, scope, kinds, MediaView.MAX_BYTES).thenApply(result -> result.flatMap(upload -> {
             var grant = upload.grant();
             EnumSet<MediaView.Format> formats = EnumSet.noneOf(MediaView.Format.class);
@@ -90,7 +95,7 @@ public final class Dev38Media {
 
     public CompletableFuture<Optional<MediaView>> view(UUID player, UiScope scope, UUID mediaId, String fallback,
                                                        boolean animate, boolean images, boolean voice) {
-        if (!media.httpAvailable()) return CompletableFuture.completedFuture(Optional.empty());
+        if (!httpAvailable(player)) return CompletableFuture.completedFuture(Optional.empty());
         return media.issueUiDownload(player, scope, mediaId, attachment ->
                 (attachment.mimeType().equals("audio/wav") ? voice : images) && canRender(attachment)).thenApply(result -> result.flatMap(delivery -> {
             var attachment = delivery.attachment();
@@ -107,9 +112,10 @@ public final class Dev38Media {
         }));
     }
 
-    private static URI origin(URI url) {
+    private URI origin(URI url) {
         try {
-            return new URI("https", null, url.getHost(), url.getPort(), null, null, null);
+            String pin = media.httpsPin();
+            return new URI("https", null, url.getHost(), url.getPort(), null, null, pin.isEmpty() ? null : "spki-" + pin);
         } catch (URISyntaxException ex) {
             throw new IllegalArgumentException("Invalid image service origin", ex);
         }

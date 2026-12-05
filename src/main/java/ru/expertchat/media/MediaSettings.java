@@ -33,7 +33,8 @@ public record MediaSettings(boolean enabled, String bind, int port, URI publicBa
             throw new IllegalArgumentException("media.yml: HTTP bind must be 127.0.0.1 or ::1");
         }
         if (publicBase.getHost() == null || !"https".equalsIgnoreCase(publicBase.getScheme())
-                || publicBase.getUserInfo() != null || publicBase.getQuery() != null || publicBase.getFragment() != null
+                || publicBase.getUserInfo() != null || publicBase.getQuery() != null
+                || publicBase.getRawFragment() != null && !publicBase.getRawFragment().matches("spki-[0-9a-f]{64}")
                 || (!publicBase.getRawPath().isEmpty() && !publicBase.getRawPath().equals("/"))) {
             throw new IllegalArgumentException("media.yml: public-base must be an HTTPS origin without a path");
         }

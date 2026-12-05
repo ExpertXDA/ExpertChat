@@ -2,6 +2,7 @@ package ru.expertchat;
 
 import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.AttachmentInput;
+import dev.expertbridge.api.MediaView;
 import dev.expertbridge.api.ExpertBridgeApi;
 import dev.expertbridge.api.Subscription;
 import dev.expertbridge.api.UiDocument;
@@ -84,7 +85,8 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         this.chat = chat;
         this.owner = owner;
         this.backend = new ChatBridgeBackend(chat, mediaService, calls);
-        this.media = new Dev38Media(mediaService);
+        this.media = new Dev38Media(mediaService, player ->
+                uis.capabilities(player).filter(peer -> peer.schema() >= MediaView.PINNED_HTTPS_SCHEMA).isPresent());
         this.messenger = new Dev38Messenger(plugin, uis, owner, backend, media);
         this.surface = new Dev38ChatSurface(plugin, api, uis, owner, new Dev38ChatSurface.Backend() {
             @Override public String channelLabel(Player player) {
@@ -125,7 +127,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
             }
 
             @Override public boolean canAttach(Player player, boolean voice) {
-                return mediaService.httpAvailable() && canAttachTo(player, composerDestination(player), voice);
+                return media.httpAvailable(player.getUniqueId()) && canAttachTo(player, composerDestination(player), voice);
             }
 
             @Override public void attach(Player player, boolean voice) { openAttachment(player, voice); }
@@ -189,7 +191,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     private void openAttachment(Player player, boolean voice) {
         UUID id = player.getUniqueId();
         String destination = composerDestination(player);
-        if (!canAttachTo(player, destination, voice) || attachments.containsKey(id)) return;
+        if (!media.httpAvailable(id) || !canAttachTo(player, destination, voice) || attachments.containsKey(id)) return;
         try {
             String title = voice ? word(player, "Голосовое сообщение", "Voice note") : word(player, "Фото", "Photo");
             String target = backend.conversations(player).stream().filter(entry -> entry.id().equals(destination))
@@ -235,7 +237,8 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         if (lease == null) root.add(UiNodes.node("status", UiDocument.Kind.TEXT).size(208, 15).text(status).build());
         else root.add(UiNodes.node("input", UiDocument.Kind.ATTACHMENT_INPUT).size(208, 52)
                 .action(SEND_ATTACHMENT).text(title).attachment(lease).build());
-        return new UiDocument(ATTACHMENT, 37, root.build());
+        int schema = lease != null && lease.origin().getRawFragment() != null ? MediaView.PINNED_HTTPS_SCHEMA : 37;
+        return new UiDocument(ATTACHMENT, schema, root.build());
     }
 
     private void sendAttachment(Uis.Action event) {

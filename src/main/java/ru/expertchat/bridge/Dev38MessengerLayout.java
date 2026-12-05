@@ -34,6 +34,8 @@ final class Dev38MessengerLayout {
     private static final int DRAFT_HEIGHT = 20;
     private static final int ATTACHMENT_HEIGHT = 44;
     private static final int STICKER_HEIGHT = 64;
+    private static final int EXPRESSION_TABS_HEIGHT = 16;
+    private static final int COLUMN_GAP = 4;
     private static final int TOOL_SIZE = 17;
     private static final int LOCAL = 0xFF82E6C7;
     private static final int GLOBAL = 0xFFC9B5FF;
@@ -57,7 +59,8 @@ final class Dev38MessengerLayout {
 
     UiDocument messenger(Player player, Window view, List<Conversation> conversations, Conversation selected) {
         List<MeasuredList.Row> rows = view.rows.stream().map(row -> measuredRow(player, selected, view, row)).toList();
-        boolean picker = (view.input != null || view.uploadKind == UploadKind.STICKER) && view.edit == null && view.attachment == null;
+        boolean picker = (view.input != null || view.uploadKind == UploadKind.STICKER || expressionPicker(view))
+                && view.edit == null && view.attachment == null;
         String status = status(player, view, selected);
         boolean reply = view.reply != null || view.edit != null;
         if (status.isEmpty() && reply) {
@@ -66,7 +69,7 @@ final class Dev38MessengerLayout {
         }
         int composerHeight = picker && selected.writable() ? DRAFT_HEIGHT + 4 + pickerHeight(view) : DRAFT_HEIGHT;
         int statusHeight = status.isEmpty() ? 0 : 24;
-        int feedHeight = Math.min(feedHeight(rows), 172 - 34 - composerHeight - statusHeight);
+        int feedHeight = Math.clamp(172 - 34 - composerHeight - statusHeight, 20, feedHeight(rows));
         int height = 34 + feedHeight + composerHeight + statusHeight;
         boolean viewport = viewportAvailable.test(player);
         var root = UiNodes.node("root", COLUMN).size(WIDTH, height).text("ExpertChat")
@@ -74,7 +77,7 @@ final class Dev38MessengerLayout {
         root.add(UiNodes.node("workspace", ROW).size(WIDTH, height).tooltip(viewport ? UiDocument.GROW : "")
                 .add(sidebar(player, view, conversations, selected, height),
                         thread(player, view, selected, rows, feedHeight, status, reply, picker, viewport)).build());
-        return new UiDocument(MESSENGER, viewport ? 37 : 33, root.build());
+        return new UiDocument(MESSENGER, viewport ? Math.min(view.schema, UiDocument.SCHEMA) : 33, root.build());
     }
 
     private static int feedHeight(List<MeasuredList.Row> rows) {
@@ -169,7 +172,7 @@ final class Dev38MessengerLayout {
     private UiDocument.Node composer(Player player, Window view, boolean picker, boolean viewport) {
         int maxText = Math.clamp(backend.maxDraftCodePoints(player), 1, 2047);
         boolean buttons = viewport && view.edit == null && view.attachment == null;
-        int draftWidth = buttons ? THREAD - 144 : !picker && view.attachment != null ? THREAD - TOOL_SIZE - 4 : THREAD;
+        int draftWidth = buttons ? THREAD - (view.schema >= 38 ? 108 : 144) : !picker && view.attachment != null ? THREAD - TOOL_SIZE - 4 : THREAD;
         var inputRow = UiNodes.node(picker || viewport ? "compose-input" : "composer", ROW).size(THREAD, DRAFT_HEIGHT)
                 .add(UiNodes.node("draft", LOCAL_DRAFT).size(draftWidth, DRAFT_HEIGHT)
                         .text(word(player, "Сообщение…", "Message…"))
@@ -179,25 +182,83 @@ final class Dev38MessengerLayout {
                         .draft(new UiDraft(scopeKey(view.conversation), Math.min(4094, maxText * 4), maxText, true,
                                 view.reply == null ? "" : view.reply.toString(),
                                 view.attachment == null ? List.of() : List.of(view.attachment.toString()))).build());
-        if (buttons) {
-            for (UploadKind kind : UploadKind.values()) {
+        if (buttons && view.schema >= 38) {
+            inputRow.add(attachmentButton(player, view, UploadKind.PHOTO, backend.allowsAttachment(player, view.conversation, "IMAGE")),
+                    UiNodes.node("attach-expressions", BUTTON).size(32, DRAFT_HEIGHT)
+                            .text(word(player, "Эмодзи, GIF и стикеры", "Emoji, GIFs and stickers"))
+                            .tooltip("bridge.icon/1:expressions").buttonState(expressionPicker(view))
+                            .action(action("attach-expressions")).build(),
+                    attachmentButton(player, view, UploadKind.VOICE, backend.allowsAttachment(player, view.conversation, "VOICE")));
+        } else if (buttons) {
+            for (UploadKind kind : List.of(UploadKind.PHOTO, UploadKind.VOICE, UploadKind.GIF, UploadKind.STICKER))
                 inputRow.add(attachmentButton(player, view, kind, backend.allowsAttachment(player, view.conversation, kind.content)));
-            }
         } else if (view.attachment != null) {
             inputRow.add(toolArea("attachment-tools", tool("clear-attachment", 0, 0, "×", word(player, "Снять вложение", "Remove attachment"))));
         }
         if (!picker) return inputRow.build();
-        String label = view.uploadKind == UploadKind.VOICE ? word(player, "Голосовое сообщение", "Voice message")
-                : view.uploadKind == UploadKind.GIF ? "GIF" : word(player, "Фото", "Photo");
-        UiDocument.Node pickerNode = view.uploadKind == UploadKind.STICKER ? stickers(player, view)
-                : UiNodes.node("attach", ATTACHMENT_INPUT).size(THREAD, ATTACHMENT_HEIGHT)
-                        .text(label).action(action("attach")).attachment(view.input).build();
-        return UiNodes.node("composer", COLUMN).size(THREAD, DRAFT_HEIGHT + 4 + pickerHeight(view))
-                .add(inputRow.build(), pickerNode).build();
+        var container = UiNodes.node("composer", COLUMN).size(THREAD, DRAFT_HEIGHT + 4 + pickerHeight(view));
+        if (expressionPicker(view)) return container.add(expressions(player, view), inputRow.build()).build();
+        var pickerNode = view.uploadKind == UploadKind.STICKER ? stickers(player, view) : upload(player, view);
+        return container.add(inputRow.build(), pickerNode).build();
+    }
+
+    private static boolean expressionPicker(Window view) {
+        return view.schema >= 38 && view.uploadKind != null && view.uploadKind.expressions();
     }
 
     private static int pickerHeight(Window view) {
-        return view.uploadKind == UploadKind.STICKER ? STICKER_HEIGHT : ATTACHMENT_HEIGHT;
+        int height = switch (view.uploadKind == null ? UploadKind.PHOTO : view.uploadKind) {
+            case STICKER -> STICKER_HEIGHT;
+            case EMOJI -> 48;
+            default -> ATTACHMENT_HEIGHT;
+        };
+        return expressionPicker(view) ? height + EXPRESSION_TABS_HEIGHT + COLUMN_GAP : height;
+    }
+
+    private UiDocument.Node upload(Player player, Window view) {
+        if (view.input == null) return text("upload-status", word(player, "Подключаю загрузку…", "Preparing upload…"), THREAD, ATTACHMENT_HEIGHT);
+        String label = switch (view.uploadKind == null ? UploadKind.PHOTO : view.uploadKind) {
+            case VOICE -> word(player, "Голосовое сообщение", "Voice message");
+            case GIF -> "GIF";
+            default -> word(player, "Фото", "Photo");
+        };
+        return UiNodes.node("attach", ATTACHMENT_INPUT).size(THREAD, ATTACHMENT_HEIGHT)
+                .text(label).action(action("attach")).attachment(view.input).build();
+    }
+
+    private UiDocument.Node expressions(Player player, Window view) {
+        var tabs = UiNodes.node("expression-tabs", ROW).size(THREAD, EXPRESSION_TABS_HEIGHT);
+        tabs.add(expressionTab("expression-emoji", word(player, "Эмодзи", "Emoji"), view.uploadKind == UploadKind.EMOJI, true),
+                expressionTab("expression-gif", "GIF", view.uploadKind == UploadKind.GIF,
+                        view.mediaAvailable && backend.allowsAttachment(player, view.conversation, "GIF")),
+                expressionTab("expression-sticker", word(player, "Стикеры", "Stickers"), view.uploadKind == UploadKind.STICKER,
+                        view.stickersAvailable && backend.allowsAttachment(player, view.conversation, "STICKER")));
+        UiDocument.Node content = switch (view.uploadKind) {
+            case GIF -> upload(player, view);
+            case STICKER -> stickers(player, view);
+            default -> emojis();
+        };
+        return UiNodes.node("expression-picker", COLUMN).size(THREAD, pickerHeight(view))
+                .add(tabs.build(), content).build();
+    }
+
+    private static UiDocument.Node expressionTab(String key, String label, boolean selected, boolean enabled) {
+        return UiNodes.node(key, BUTTON).size(76, EXPRESSION_TABS_HEIGHT).text(label).enabled(enabled).buttonState(selected).action(action(key)).build();
+    }
+
+    private static UiDocument.Node emojis() {
+        var panel = UiNodes.node("emoji-grid", COLUMN).size(THREAD, 48);
+        var entries = List.of("😀", "😂", "😉", "😍", "😎", "😮", "😢", "😡",
+                "👍", "👎", "❤", "⭐", "🔥", "🎉", "✨", "👏");
+        for (int row = 0; row < 2; row++) {
+            var line = UiNodes.node("emoji-row-" + row, ROW).size(THREAD, 20);
+            for (int index = row * 8; index < row * 8 + 8; index++) {
+                line.add(UiNodes.node("emoji-" + index, BUTTON).size(32, 20).text(entries.get(index))
+                        .tooltip("bridge.draft.insert/1:draft").action(action("emoji")).build());
+            }
+            panel.add(line.build());
+        }
+        return panel.build();
     }
 
     private UiDocument.Node stickers(Player player, Window view) {
@@ -212,8 +273,8 @@ final class Dev38MessengerLayout {
         for (var pack : catalog.packs()) {
             for (var sticker : pack.stickers()) {
                 String key = stickerKey(pack.id(), sticker.id());
-                String label = limit(pack.name() + " · " + sticker.name(), 80);
-                entries.add(UiNodes.node(key, BUTTON).size(THREAD - 10, 16).text(label).tooltip(label)
+                String description = limit(pack.name() + " · " + sticker.name(), 80);
+                entries.add(UiNodes.node(key, BUTTON).size(158, 16).text(limit(sticker.name(), 26)).tooltip(description)
                         .enabled(!view.inputPending).action(action("sticker")).build());
             }
         }
@@ -234,20 +295,18 @@ final class Dev38MessengerLayout {
         String key = "attach-" + kind.name().toLowerCase(Locale.ROOT);
         String label = switch (kind) {
             case PHOTO -> word(player, "Фото", "Photo");
-            case VOICE -> word(player, "Голосовое", "Voice note");
+            case VOICE -> word(player, "Записать голосовое", "Record voice note");
             case GIF -> "GIF";
             case STICKER -> word(player, "Стикеры", "Stickers");
+            case EMOJI -> word(player, "Эмодзи", "Emoji");
         };
-        String icon = switch (kind) {
-            case PHOTO -> "▧";
-            case VOICE -> "●";
-            case GIF -> "GIF";
-            case STICKER -> "☺";
+        String hint = switch (kind) {
+            case PHOTO -> "bridge.icon/1:photo";
+            case VOICE -> "bridge.icon/1:microphone";
+            default -> label;
         };
         boolean available = kind == UploadKind.STICKER ? view.stickersAvailable : view.mediaAvailable;
-        String hint = !available ? word(player, "Вложения на сервере выключены", "Server attachments are disabled")
-                : !permitted ? word(player, "Вложение запрещено в этом чате", "This attachment is disabled here") : label;
-        return UiNodes.node(key, BUTTON).size(32, DRAFT_HEIGHT).text(icon).tooltip(hint)
+        return UiNodes.node(key, BUTTON).size(32, DRAFT_HEIGHT).text(label).tooltip(view.schema >= 38 ? hint : label)
                 .enabled(available && permitted).buttonState(view.uploadKind == kind).action(action(key)).build();
     }
 
@@ -315,7 +374,7 @@ final class Dev38MessengerLayout {
         if (!view.loaded) return word(player, "Загрузка истории…", "Loading history…");
         if (view.rows.isEmpty() && !view.search.isEmpty()) return word(player, "Ничего не найдено.", "No matching messages.");
         if (!selected.writable()) return word(player, "Только чтение", "Read only");
-        if (view.rows.isEmpty()) return word(player, "В этой переписке пока пусто.", "No messages in this conversation yet.");
+        if (view.rows.isEmpty()) return word(player, "Пока нет сообщений", "No messages yet");
         return "";
     }
 
