@@ -27,7 +27,7 @@ final class MediaStore {
     private final Logger logger;
     private final Map<UUID, Entry> entries = new HashMap<>();
     private final Map<UUID, Slot> transfers = new HashMap<>();
-    private final Map<UUID, Long> owners = new HashMap<>();
+    private final Map<UUID, Usage> owners = new HashMap<>();
     private long bytes;
 
     MediaStore(Path directory, MediaSettings settings, Logger logger) {
@@ -48,7 +48,7 @@ final class MediaStore {
                         deleteFiles(id);
                     } else {
                         entries.put(id, entry);
-                        account(entry.owner(), entry.attachment().size());
+                        account(entry.owner(), entry.attachment().size(), 1);
                     }
                 } catch (IllegalArgumentException ex) {
                     logger.warning("Unreadable media metadata for " + id + ": " + ex.getMessage());
@@ -71,14 +71,16 @@ final class MediaStore {
     }
 
     synchronized Optional<Slot> begin(UUID id, UUID owner, long length) {
-        if (entries.size() + transfers.size() >= settings.maxAttachments() || entries.containsKey(id)
+        Usage usage = owners.getOrDefault(owner, Usage.EMPTY);
+        if (length <= 0 || entries.size() + transfers.size() >= settings.maxAttachments()
+                || usage.attachments() >= settings.maxPlayerAttachments() || entries.containsKey(id)
                 || transfers.containsKey(id) || length > settings.storageBytes() - bytes
-                || length > settings.playerBytes() - owners.getOrDefault(owner, 0L)) {
+                || quotaBytes(length) > settings.playerBytes() - usage.bytes()) {
             return Optional.empty();
         }
         Slot slot = new Slot(id, owner, length, directory.resolve(id + ".upload"));
         transfers.put(id, slot);
-        account(owner, length);
+        account(owner, length, 1);
         return Optional.of(slot);
     }
 
@@ -104,7 +106,7 @@ final class MediaStore {
 
     synchronized void fail(Slot slot) throws IOException {
         if (transfers.remove(slot.id(), slot)) {
-            account(slot.owner(), -slot.length());
+            account(slot.owner(), -slot.length(), -1);
             Files.deleteIfExists(slot.path());
         }
     }
@@ -213,6 +215,15 @@ final class MediaStore {
         for (UUID id : removed) remove(id);
     }
 
+    synchronized int evictOwner(UUID owner) throws IOException {
+        List<Slot> cancelled = transfers.values().stream().filter(slot -> owner.equals(slot.owner())).toList();
+        for (Slot slot : cancelled) fail(slot);
+        List<UUID> removed = entries.values().stream().filter(entry -> owner.equals(entry.owner()))
+                .map(entry -> entry.attachment().id()).toList();
+        for (UUID id : removed) remove(id);
+        return cancelled.size() + removed.size();
+    }
+
     Path path(UUID id) {
         return directory.resolve(id + ".blob");
     }
@@ -220,7 +231,7 @@ final class MediaStore {
     private void remove(UUID id) throws IOException {
         Files.deleteIfExists(directory.resolve(id + ".properties"));
         Entry entry = entries.remove(id);
-        if (entry != null) account(entry.owner(), -entry.attachment().size());
+        if (entry != null) account(entry.owner(), -entry.attachment().size(), -1);
         Files.deleteIfExists(path(id));
     }
 
@@ -234,11 +245,18 @@ final class MediaStore {
         entries.put(entry.attachment().id(), entry);
     }
 
-    private void account(UUID owner, long length) {
+    private void account(UUID owner, long length, int attachments) {
         bytes += length;
-        long balance = owners.getOrDefault(owner, 0L) + length;
-        if (balance == 0) owners.remove(owner);
-        else owners.put(owner, balance);
+        Usage current = owners.getOrDefault(owner, Usage.EMPTY);
+        long quota = quotaBytes(Math.abs(length));
+        Usage updated = new Usage(current.bytes() + (length < 0 ? -quota : quota),
+                current.attachments() + attachments);
+        if (updated.bytes() == 0 && updated.attachments() == 0) owners.remove(owner);
+        else owners.put(owner, updated);
+    }
+
+    private long quotaBytes(long length) {
+        return Math.max(length, settings.minimumObjectBytes());
     }
 
     private Entry load(Path file, UUID id) throws IOException {
@@ -371,6 +389,10 @@ final class MediaStore {
         String key() {
             return packId + "/" + stickerId;
         }
+    }
+
+    private record Usage(long bytes, int attachments) {
+        private static final Usage EMPTY = new Usage(0, 0);
     }
 
     record Entry(UUID owner, MediaAttachment attachment, UUID messageId, boolean active, StickerSource stickerSource,

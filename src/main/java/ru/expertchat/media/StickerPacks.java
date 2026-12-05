@@ -96,6 +96,9 @@ public final class StickerPacks {
             YamlConfiguration yaml = yaml(manifest, MANIFEST_LIMIT);
             if (!id.equals(yaml.getString("id", id))) throw new IOException("Manifest ID differs from its folder or file");
             UUID owner = community == null ? null : UUID.fromString(yaml.getString("owner", ""));
+            if (owner != null && ownedPacks(next, owner) >= settings.maxPlayerPacks()) {
+                throw new IOException("Player pack quota exceeded");
+            }
             String name = label(yaml.getString("name", ""), 64);
             String author = label(yaml.getString("author", ""), 64);
             String category = label(yaml.getString("category", "Общее"), 40);
@@ -166,14 +169,16 @@ public final class StickerPacks {
 
     boolean catalogExists(String key) {
         if (!validKey(key) || key.indexOf('/') < 1) return false;
-        String packId = key.substring(0, key.indexOf('/'));
-        return MediaStore.regular(communityDirectory.resolve(packId + ".yml"));
+        int separator = key.indexOf('/');
+        Map<String, Asset> content = assets.get(key.substring(0, separator));
+        return content != null && content.containsKey(key.substring(separator + 1));
     }
 
     synchronized Pack publish(UUID player, PackDraft draft) throws IOException {
         if (!settings.userPacks()) throw new IOException("Player sticker packs are disabled");
         String id = draft.id();
-        if (!validName(id) || id.equals("blocked") || packs.containsKey(id) || packs.size() >= settings.maxPacks()) {
+        if (!validName(id) || id.equals("blocked") || packs.containsKey(id) || packs.size() >= settings.maxPacks()
+                || ownedPacks(packs, player) >= settings.maxPlayerPacks()) {
             throw new IOException("Pack ID unavailable or pack quota exceeded");
         }
         int stickers = draft.stickers().size();
@@ -240,6 +245,12 @@ public final class StickerPacks {
         return true;
     }
 
+    synchronized int evictOwner(UUID owner) throws IOException {
+        List<String> owned = packs.values().stream().filter(pack -> owner.equals(pack.owner())).map(Pack::id).toList();
+        for (String id : owned) remove(owner, id);
+        return owned.size();
+    }
+
     synchronized boolean block(String key, boolean value) throws IOException {
         if (!validKey(key)) throw new IOException("Invalid pack or sticker ID");
         Set<String> next = new LinkedHashSet<>(blocked);
@@ -289,6 +300,10 @@ public final class StickerPacks {
         return visible.stickers().stream().anyMatch(sticker -> sticker.id().equals(visible.cover())) ? visible
                 : new Pack(visible.id(), visible.name(), visible.author(), visible.stickers().getFirst().id(), visible.category(),
                 visible.version(), visible.permission(), visible.owner(), visible.stickers());
+    }
+
+    private static long ownedPacks(Map<String, Pack> source, UUID owner) {
+        return source.values().stream().filter(pack -> owner.equals(pack.owner())).count();
     }
 
     private static YamlConfiguration yaml(Path file, long limit) throws IOException {

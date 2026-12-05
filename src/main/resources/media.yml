@@ -18,6 +18,9 @@ limits:
   storage-bytes: 2147483648
   player-bytes: 67108864
   attachments: 20000
+  # Один игрок не может занять все записи; каждый объект расходует минимум указанное число байтов личной квоты.
+  player-attachments: 512
+  minimum-object-bytes: 4096
   # Размер изображения в пикселях. animation-pixels = ширина × высота × число кадров.
   width: 2048
   height: 2048
@@ -39,4 +42,5 @@ retention-days:
 stickers:
   allow-user-packs: false
   max-packs: 256
+  max-player-packs: 8
   max-per-pack: 32

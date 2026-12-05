@@ -269,6 +269,25 @@ public final class MediaService implements AutoCloseable {
         });
     }
 
+    /** Administrative recovery hook for trusted callers; authorize the operator before invoking it. */
+    public CompletableFuture<Eviction> evictOwner(UUID owner) {
+        Objects.requireNonNull(owner);
+        return submit(() -> {
+            List<Transfer> revoked;
+            synchronized (ticketLock) {
+                tickets.values().removeIf(ticket -> owner.equals(ticket.player()));
+                requests.remove(owner);
+                uiScopes.remove(owner);
+                revoked = transfers.values().stream().filter(transfer -> owner.equals(transfer.player())).toList();
+                revoked.forEach(transfer -> transfer.cancelled().set(true));
+            }
+            revoked.forEach(transfer -> transfer.exchange().close());
+            int packsRemoved = stickers.evictOwner(owner);
+            int attachmentsRemoved = store.evictOwner(owner);
+            return new Eviction(attachmentsRemoved, packsRemoved);
+        });
+    }
+
     public CompletableFuture<Boolean> cancelUpload(UUID player, UUID mediaId) {
         return submit(() -> {
             boolean revoked;
@@ -875,6 +894,8 @@ public final class MediaService implements AutoCloseable {
             return new StickerCatalogPage(List.of(), page, 0, false);
         }
     }
+
+    public record Eviction(int attachments, int packs) { }
 
     /** Callbacks are invoked on media workers. Complete after any required Bukkit work on the correct scheduler. */
     public interface Access {
