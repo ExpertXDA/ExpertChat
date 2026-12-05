@@ -314,7 +314,7 @@ public final class MediaService implements AutoCloseable {
                 MediaAttachment copy = new MediaAttachment(slot.id(), MediaKind.STICKER, metadata.mimeType(), metadata.size(),
                         metadata.width(), metadata.height(), metadata.frames(), metadata.durationMillis(), metadata.sha256(),
                         Instant.now().plus(settings.pendingTtl()));
-                store.complete(slot, copy, packId + "/" + stickerId);
+                store.complete(slot, copy, new MediaStore.StickerSource(packId, stickerId, asset.owner(), metadata.id()));
                 return Optional.of(copy);
             } finally {
                 store.fail(slot);
@@ -379,7 +379,7 @@ public final class MediaService implements AutoCloseable {
     private Optional<MediaStore.Entry> pending(UUID player, UUID id, UiScope scope) {
         if (!scopeLive(player, scope)) return Optional.empty();
         return store.pending(player, id).filter(entry -> Objects.equals(scope, entry.uiScope()))
-                .filter(entry -> allowedStickerReference(player, entry.stickerSource()));
+                .filter(entry -> allowedStickerReference(player, entry));
     }
 
     private boolean scopeLive(UUID player, UiScope scope) {
@@ -425,17 +425,27 @@ public final class MediaService implements AutoCloseable {
         UiScope requested = binding == null ? null : requestedScope(player, binding);
         if (binding != null && requested == null) return Optional.empty();
         var entry = store.active(id).orElse(null);
-        if (entry == null || !allowedStickerReference(player, entry.stickerSource())) return Optional.empty();
+        if (entry == null || !allowedStickerReference(player, entry)) return Optional.empty();
         boolean canRead = requested == null ? allowed(() -> access.mayRead(player, entry.messageId(), entry.attachment()))
                 : allowed(() -> access.mayReadUi(player, requested, entry.messageId(), entry.attachment()));
         if (!canRead || !scopeLive(player, binding)) return Optional.empty();
         return store.active(id).filter(current -> current.equals(entry));
     }
 
-    private boolean allowedStickerReference(UUID player, String source) {
+    private boolean allowedStickerReference(UUID player, MediaStore.Entry entry) {
+        var source = entry.stickerSource();
         if (source == null) return true;
-        int separator = source.indexOf('/');
-        return separator > 0 && usableSticker(player, source.substring(0, separator), source.substring(separator + 1)).isPresent();
+        var asset = usableSticker(player, source.packId(), source.stickerId()).orElse(null);
+        if (asset == null || !sameSticker(entry.attachment(), asset.sticker().media())) return false;
+        return source.mediaId() == null || source.mediaId().equals(asset.sticker().media().id())
+                && Objects.equals(source.owner(), asset.owner());
+    }
+
+    private static boolean sameSticker(MediaAttachment stored, MediaAttachment current) {
+        return stored.kind() == current.kind() && stored.mimeType().equals(current.mimeType())
+                && stored.size() == current.size() && stored.width() == current.width() && stored.height() == current.height()
+                && stored.frames() == current.frames() && stored.durationMillis() == current.durationMillis()
+                && stored.sha256().equals(current.sha256());
     }
 
     private Instant expiry() {

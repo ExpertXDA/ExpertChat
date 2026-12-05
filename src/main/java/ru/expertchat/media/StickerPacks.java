@@ -128,7 +128,7 @@ public final class StickerPacks {
                     metadata = MediaStore.expires(entry.attachment(), PREVIEW_EXPIRY);
                     path = store.path(mediaId);
                 }
-                content.put(key, new Asset(path, new Sticker(key, title, metadata)));
+                content.put(key, new Asset(path, new Sticker(key, title, metadata), owner));
             }
             String cover = yaml.getString("cover", content.keySet().iterator().next());
             if (!content.containsKey(cover)) throw new IOException("Cover is not a sticker in this pack");
@@ -301,7 +301,7 @@ public final class StickerPacks {
         }
     }
 
-    private static boolean validName(String value) {
+    static boolean validName(String value) {
         return value != null && value.matches("[a-z0-9][a-z0-9_-]{0,39}");
     }
 
@@ -344,5 +344,5 @@ public final class StickerPacks {
         }
     }
 
-    record Asset(Path path, Sticker sticker) { }
+    record Asset(Path path, Sticker sticker, UUID owner) { }
 }

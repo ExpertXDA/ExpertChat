@@ -82,11 +82,11 @@ final class MediaStore {
         return Optional.of(slot);
     }
 
-    synchronized void complete(Slot slot, MediaAttachment attachment, String stickerSource) throws IOException {
+    synchronized void complete(Slot slot, MediaAttachment attachment, StickerSource stickerSource) throws IOException {
         complete(slot, attachment, stickerSource, null);
     }
 
-    synchronized void complete(Slot slot, MediaAttachment attachment, String stickerSource, MediaService.UiScope uiScope) throws IOException {
+    synchronized void complete(Slot slot, MediaAttachment attachment, StickerSource stickerSource, MediaService.UiScope uiScope) throws IOException {
         if (transfers.get(slot.id()) != slot || !slot.id().equals(attachment.id()) || slot.length() != attachment.size()) {
             throw new IOException("Upload was cancelled");
         }
@@ -264,7 +264,23 @@ final class MediaStore {
                 : new MediaService.UiScope(UUID.fromString(uiSession), record.getProperty("ui-scope", ""));
         return new Entry(owner, attachment, message == null ? null : UUID.fromString(message),
                 Boolean.parseBoolean(record.getProperty("active")) && message != null,
-                record.getProperty("sticker"), record.getProperty("catalog"), uiScope);
+                stickerSource(record), record.getProperty("catalog"), uiScope);
+    }
+
+    private static StickerSource stickerSource(Properties record) {
+        String key = record.getProperty("sticker");
+        String media = record.getProperty("sticker-media");
+        String owner = record.getProperty("sticker-owner");
+        if (key == null) {
+            if (media != null || owner != null) throw new IllegalArgumentException("Incomplete sticker source");
+            return null;
+        }
+        int separator = key.indexOf('/');
+        if (separator < 1 || separator != key.lastIndexOf('/') || separator == key.length() - 1) {
+            throw new IllegalArgumentException("Invalid sticker source");
+        }
+        return new StickerSource(key.substring(0, separator), key.substring(separator + 1),
+                owner == null ? null : UUID.fromString(owner), media == null ? null : UUID.fromString(media));
     }
 
     private void save(Entry entry) throws IOException {
@@ -282,7 +298,15 @@ final class MediaStore {
         record.setProperty("expires", Long.toString(attachment.expiresAt().toEpochMilli()));
         record.setProperty("active", Boolean.toString(entry.active()));
         if (entry.messageId() != null) record.setProperty("message", entry.messageId().toString());
-        if (entry.stickerSource() != null) record.setProperty("sticker", entry.stickerSource());
+        if (entry.stickerSource() != null) {
+            record.setProperty("sticker", entry.stickerSource().key());
+            if (entry.stickerSource().mediaId() != null) {
+                record.setProperty("sticker-media", entry.stickerSource().mediaId().toString());
+            }
+            if (entry.stickerSource().owner() != null) {
+                record.setProperty("sticker-owner", entry.stickerSource().owner().toString());
+            }
+        }
         if (entry.catalogKey() != null) record.setProperty("catalog", entry.catalogKey());
         if (entry.uiScope() != null) {
             record.setProperty("ui-session", entry.uiScope().session().toString());
@@ -337,7 +361,19 @@ final class MediaStore {
 
     record Slot(UUID id, UUID owner, long length, Path path) { }
 
-    record Entry(UUID owner, MediaAttachment attachment, UUID messageId, boolean active, String stickerSource,
+    record StickerSource(String packId, String stickerId, UUID owner, UUID mediaId) {
+        StickerSource {
+            if (!StickerPacks.validName(packId) || !StickerPacks.validName(stickerId) || owner != null && mediaId == null) {
+                throw new IllegalArgumentException("Invalid sticker source");
+            }
+        }
+
+        String key() {
+            return packId + "/" + stickerId;
+        }
+    }
+
+    record Entry(UUID owner, MediaAttachment attachment, UUID messageId, boolean active, StickerSource stickerSource,
                  String catalogKey, MediaService.UiScope uiScope) {
         boolean usable(Instant now) {
             return attachment.expiresAt().isAfter(now);
