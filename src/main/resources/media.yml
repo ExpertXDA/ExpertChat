@@ -34,9 +34,8 @@ limits:
   # Неотправленное игроком вложение удаляется через это число минут.
   pending-minutes: 15
 
+# Published photos and GIFs remain attached to their messages. Storage quotas still apply.
 retention-days:
-  image: 30
-  gif: 30
   voice: 14
   sticker: 30
 

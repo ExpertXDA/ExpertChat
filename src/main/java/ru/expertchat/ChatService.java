@@ -915,11 +915,14 @@ final class ChatService implements ExpertChatApi, Listener {
         Set<UUID> current = plan.author == null
                 ? systemChannel == null ? Set.of() : receivers(null, route(systemChannel))
                 : currentRoute == null || !plan.author.isOnline() ? Set.of() : receivers(plan.author, currentRoute);
+        String item = plan.message.kind() == Content.CARD ? ChatCards.inlineItem(plan.card) : "";
         for (UUID id : plan.viewers) {
             Player viewer = Bukkit.getPlayer(id);
             if (viewer != null && current.contains(id) && canReadNow(viewer, plan.message, false)) {
-                if (!useBridgeNotice || plan.message.kind() == Content.CARD
-                        || !presentation.system(viewer, plan.message.id(), plan.rendered)) {
+                boolean presented = useBridgeNotice && (plan.message.kind() == Content.CARD
+                        ? !item.isEmpty() && presentation.item(viewer, plan.message.id(), plan.rendered, item)
+                        : presentation.system(viewer, plan.message.id(), plan.rendered));
+                if (!presented) {
                     viewer.sendMessage(plan.rendered);
                 }
                 delivered.add(id);

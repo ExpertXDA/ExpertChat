@@ -353,7 +353,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                     scheduleRender(player, window);
                 }
                 case "history" -> historyAction(player, window, event);
-                case "settings" -> navigate(player, window, event.revision(), layout.settings(player));
+                case "settings" -> navigate(player, window, event.revision(), layout.settings(player, window.schema));
                 case "calls" -> {
                     if (backend.callsAvailable(player)) player.performCommand("expertchat:call panel");
                 }
@@ -396,7 +396,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "refresh" -> load(player, window, "", true, PAGE_SIZE);
                 default -> {
                     if (event.key().startsWith("channel-")) select(player, window, event.key().substring("channel-".length()));
-                    else if (event.key().startsWith("sticker-entry-")) stageSticker(player, window, event.key());
+                    else if (event.key().startsWith("sticker-entry-")) stageSticker(player, window, event.key(), event.sequence());
                 }
             }
         }
@@ -679,7 +679,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         finish(backend.setPreference(player, key, layout.preferenceValue(key, value)), saved -> {
             if (current(player, window) && SETTINGS.equals(window.template) && Boolean.TRUE.equals(saved)) {
                 if (key.equals("gifautoplay") || key.equals("showimages")) window.mediaRefs.clear();
-                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player));
+                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window.schema));
             }
         });
     }
@@ -775,6 +775,22 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             window.inputPending = false;
             if (catalog != null && catalog.admitted()) {
                 window.stickerCatalog = catalog;
+                window.stickerPreviews.clear();
+                if (window.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA) {
+                    var previews = catalog.packs().stream().flatMap(pack -> pack.stickers().stream()
+                            .map(sticker -> java.util.Map.entry(pack.id(), sticker))).limit(12).toList();
+                    for (var entry : previews) {
+                        var sticker = entry.getValue();
+                        finish(media.stickerPreview(player.getUniqueId(), entry.getKey(), sticker), preview -> {
+                            if (preview == null || !current(player, window) || revision != window.uploadRevision
+                                    || window.stickerCatalog != catalog) return;
+                            preview.ifPresent(value -> {
+                                window.stickerPreviews.put(stickerKey(entry.getKey(), sticker.id()), value);
+                                scheduleRender(player, window);
+                            });
+                        });
+                    }
+                }
                 window.status = "";
                 scheduleRender(player, window);
             } else {
@@ -783,7 +799,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         });
     }
 
-    private void stageSticker(Player player, Window window, String key) {
+    private void stageSticker(Player player, Window window, String key, long sequence) {
         var catalog = window.stickerCatalog;
         if (catalog == null || window.uploadKind != UploadKind.STICKER || window.inputPending || window.edit != null
                 || !canWrite(player, window) || !backend.allowsAttachment(player, window.conversation, "STICKER")) return;
@@ -802,6 +818,27 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                     window.inputPending = false;
                     if (staged == null || staged.isEmpty()) {
                         status(player, window, "Стикер недоступен.", "This sticker is unavailable.");
+                        return;
+                    }
+                    if (window.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA) {
+                        UUID stickerId = staged.get();
+                        String target = window.conversation;
+                        window.inputPending = true;
+                        finish(backend.submit(player, window.session, Long.MAX_VALUE - sequence, scope.scope(), target,
+                                "", window.reply, List.of(stickerId)), message -> {
+                            if (message == null) media.discard(viewer, scope, stickerId);
+                            if (!current(player, window) || revision != window.uploadRevision) return;
+                            window.inputPending = false;
+                            if (message == null) {
+                                status(player, window, "Стикер не отправлен.", "Sticker was not sent.");
+                                return;
+                            }
+                            window.reply = null;
+                            window.status = "";
+                            closePicker(window);
+                            queueRefresh(viewer, window);
+                            scheduleRender(player, window);
+                        });
                         return;
                     }
                     window.attachment = staged.get();
@@ -831,6 +868,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         window.input = null;
         window.uploadKind = null;
         window.stickerCatalog = null;
+        window.stickerPreviews.clear();
         window.inputPending = false;
         window.uploadRevision++;
     }
@@ -1078,6 +1116,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         boolean mediaAvailable;
         boolean stickersAvailable;
         MediaService.StickerCatalogPage stickerCatalog;
+        final java.util.Map<String, MediaView> stickerPreviews = new java.util.HashMap<>();
         MeasuredList.Visible visible;
         final LinkedHashMap<UUID, MediaView> mediaRefs = new LinkedHashMap<>(16, 0.75f, true);
         final Map<UUID, Long> mediaRetry = new LinkedHashMap<>();

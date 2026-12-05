@@ -41,6 +41,17 @@ final class ChatCards implements Listener {
         return new Preview(card, label.clickEvent(ClickEvent.runCommand("/expertchat card " + id)));
     }
 
+    static String inlineItem(Card card) {
+        if (card == null || !CardType.ITEM.name().equals(card.type())) return "";
+        ItemStack[] contents = ItemStack.deserializeItemsFromBytes(card.items());
+        if (contents.length != 1 || contents[0] == null || contents[0].isEmpty()) return "";
+        ItemStack stack = contents[0];
+        var item = new com.google.gson.JsonObject();
+        item.addProperty("id", stack.getType().getKey().asString());
+        item.addProperty("count", Math.min(stack.getAmount(), stack.getMaxStackSize()));
+        return item.toString();
+    }
+
     private static ItemStack safe(ItemStack source, boolean details) {
         if (source == null || source.isEmpty()) {
             return null;

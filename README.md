@@ -60,7 +60,9 @@ Back up the ExpertChat database and configuration before upgrading. For rollback
 
 ## Composer and media
 
-With ExpertBridge 4.0.2, the messenger fills the viewport and offers photos, GIFs, voice notes and server stickers in the composer. The ordinary chat toolbar has a scrollable channel menu, photos and voice notes. In prefix mode, standalone attachments go to global chat. Configure the HTTPS endpoint in `media.yml` for file uploads and previews.
+ExpertBridge 4.0.5 displays photos, GIFs, voice notes and shared items inside the Minecraft chat feed. The messenger previews photos and plays voice drafts before sending. Use the expression picker to browse emoji, GIFs and sticker packs. Configure the HTTPS endpoint in `media.yml` for file uploads and previews. Click a photo to open the full-size view, scroll to zoom, and press Esc to return. Both sides of a Bridge voice connection can use 48 kHz when supported.
+
+ExpertChat settings include a local voice note volume slider from 0 to 100%. A fresh Bridge client uses Left Alt for Push-to-Talk. Change it in Minecraft Controls.
 
 Set `aliases.exclusive-private: true` in `config.yml` to route explicit vanilla, CMI and Essentials private-message commands through ExpertChat.
 

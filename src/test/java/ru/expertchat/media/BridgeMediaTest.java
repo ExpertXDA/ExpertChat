@@ -13,8 +13,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -41,7 +43,7 @@ final class BridgeMediaTest {
         var policy = policy(player, read, new AtomicBoolean(true));
         try (var media = start(port, policy); var client = HttpClient.newHttpClient()) {
             byte[] png = image("sparkle.png");
-            var ui = new Dev38Media(media);
+            var ui = new Dev38Media(media, id -> false);
             var scope = new MediaService.UiScope(UUID.randomUUID(), "global");
             var composer = new MediaService.UiScope(UUID.randomUUID(), "composer");
             ui.open(player, scope);
@@ -95,7 +97,7 @@ final class BridgeMediaTest {
         try (var media = start(port, policy(player, new AtomicBoolean(true), allowGif)); var client = HttpClient.newHttpClient()) {
             byte[] gifBytes = image("pulse.gif");
             byte[] png = image("sparkle.png");
-            var ui = new Dev38Media(media);
+            var ui = new Dev38Media(media, id -> false);
             var scope = new MediaService.UiScope(UUID.randomUUID(), "global");
             assertTrue(result(ui.input(player, scope, true, true)).isEmpty());
             ui.open(player, scope);
@@ -126,6 +128,38 @@ final class BridgeMediaTest {
             var fetch = result(media.issueDownload(player, legacy.mediaId())).orElseThrow();
             assertArrayEquals(png, download(client, port, fetch.url().getRawPath(), fetch.bearer()).body());
             assertEquals(401, download(client, port, fetch.url().getRawPath(), fetch.bearer()).statusCode());
+        }
+    }
+
+    @Test
+    void existingPublishedPhotoSurvivesItsOldExpiryAndIsRemovedWithItsMessage() throws Exception {
+        UUID player = UUID.randomUUID();
+        UUID message = UUID.randomUUID();
+        var access = policy(player, new AtomicBoolean(true), new AtomicBoolean(true));
+        byte[] png = image("sparkle.png");
+        UUID id;
+        int uploadPort = freePort();
+        try (var media = start(uploadPort, access); var client = HttpClient.newHttpClient()) {
+            var grant = result(media.issueUpload(player, MediaKind.IMAGE)).orElseThrow();
+            id = grant.mediaId();
+            assertEquals(201, upload(client, uploadPort, grant.url().getRawPath(), grant.bearer(), "image/png", png).statusCode());
+            assertTrue(result(media.reserveAttachment(player, id, message)).isPresent());
+            assertTrue(result(media.activateAttachment(id, message)));
+        }
+
+        Path record = data.resolve("media").resolve("attachments").resolve(id + ".properties");
+        var metadata = new Properties();
+        try (var input = Files.newInputStream(record)) { metadata.load(input); }
+        metadata.setProperty("expires", "1");
+        try (var output = Files.newOutputStream(record)) { metadata.store(output, null); }
+
+        int downloadPort = freePort();
+        try (var media = start(downloadPort, access); var client = HttpClient.newHttpClient()) {
+            var grant = result(media.issueDownload(player, id)).orElseThrow();
+            assertArrayEquals(png, download(client, downloadPort, grant.url().getRawPath(), grant.bearer()).body());
+            result(media.removeMessage(message));
+            assertTrue(result(media.issueDownload(player, id)).isEmpty());
+            assertFalse(Files.exists(record));
         }
     }
 

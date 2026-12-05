@@ -70,6 +70,7 @@ public final class Dev38ChatSurface implements AutoCloseable {
         default void attach(Player player, boolean voice) {}
 
         default void composerActivity(Player player, boolean open) {}
+        default void retryMedia(Player player, UUID delivery) {}
 
         default void callAction(Player player, UUID invitation, boolean accept) {}
     }
@@ -164,7 +165,10 @@ public final class Dev38ChatSurface implements AutoCloseable {
         if (view == null) {
             view = new View();
         }
-        view.media.values().removeIf(media -> media.content().expiresAtMillis() <= System.currentTimeMillis());
+        if (!supportsInline(player)) {
+            long now = System.currentTimeMillis();
+            view.media.values().removeIf(media -> media.content().expiresAtMillis() <= now);
+        }
         if (show(player, view)) {
             return true;
         }
@@ -188,10 +192,25 @@ public final class Dev38ChatSurface implements AutoCloseable {
                 deliveryId.toString(), "", ellipsize(full, 160), full));
     }
 
+    public boolean item(Player player, UUID delivery, Component rendered, String item) {
+        View view = views.get(player.getUniqueId());
+        if (view == null || !supportsInline(player) || !system(player.getUniqueId(), delivery, rendered)) return false;
+        view.items.put(delivery.toString(), item);
+        if (view.items.size() > MAX_MEDIA) view.items.pollFirstEntry();
+        show(player, view);
+        return true;
+    }
+
+    public boolean supportsInline(Player player) {
+        return uis.capabilities(player.getUniqueId()).filter(peer -> peer.schema() >= ChatSurface.INLINE_SCHEMA).isPresent();
+    }
+
     public boolean remove(UUID viewer, UUID deliveryId) {
         Player player = plugin.getServer().getPlayer(viewer);
         if (player != null) {
             clearPreview(player, deliveryId);
+            View view = views.get(viewer);
+            if (view != null && view.items.remove(deliveryId.toString()) != null) show(player, view);
         }
         return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.REMOVE,
                 deliveryId.toString(), "", "", ""));
@@ -199,7 +218,7 @@ public final class Dev38ChatSurface implements AutoCloseable {
 
     public Optional<UUID> composerSession(Player player) {
         View view = views.get(player.getUniqueId());
-        return !closed && player.hasPermission("expertchat.use") && view != null && view.editing
+        return !closed && player.hasPermission("expertchat.use") && view != null && (view.editing || supportsInline(player))
                 ? Optional.of(view.session) : Optional.empty();
     }
 
@@ -303,11 +322,12 @@ public final class Dev38ChatSurface implements AutoCloseable {
                 activity(player, view, true);
             } else if (event.value().equals("CLOSE")) {
                 boolean hadMedia = !view.media.isEmpty();
-                view.media.clear();
+                if (!supportsInline(player)) view.media.clear();
                 activity(player, view, false);
-                if (hadMedia && views.get(event.player()) == view) {
-                    refresh(player);
-                }
+                if (hadMedia && !supportsInline(player) && views.get(event.player()) == view) refresh(player);
+            } else if (supportsInline(player) && event.value().startsWith("MEDIA:")) {
+                try { backend.retryMedia(player, UUID.fromString(event.value().substring(6))); }
+                catch (IllegalArgumentException invalid) { }
             }
         } else if (TOGGLE.equals(event.action()) && view.editing) {
             backend.toggle(player);
@@ -327,7 +347,7 @@ public final class Dev38ChatSurface implements AutoCloseable {
     private boolean show(Player player, View view) {
         try {
             UUID id = player.getUniqueId();
-            UiDocument document = toolbar(player, view.media);
+            UiDocument document = toolbar(player, view.media, view.items);
             if (uis.capabilities(id).filter(peer -> peer.supports(document)).isEmpty()) {
                 return false;
             }
@@ -345,7 +365,7 @@ public final class Dev38ChatSurface implements AutoCloseable {
         }
     }
 
-    private UiDocument toolbar(Player player, Map<String, MediaView> media) {
+    private UiDocument toolbar(Player player, Map<String, MediaView> media, Map<String, String> items) {
         String channel = backend.channelLabel(player);
         String channelLabel = channel == null || channel.isBlank() ? localize(player, "Канал", "Channel") : channel;
         var channelButton = UiNodes.node("channel", UiDocument.Kind.BUTTON).text(ellipsize(channelLabel, 80)).action(TOGGLE).build();
@@ -364,10 +384,14 @@ public final class Dev38ChatSurface implements AutoCloseable {
                     .text(localize(player, "Записать голосовое", "Record voice note")).tooltip(icons ? "bridge.icon/1:microphone" : "").enabled(backend.canAttach(player, true)).build();
             var photo = UiNodes.node("photo", UiDocument.Kind.BUTTON).action(PHOTO)
                     .text(localize(player, "Фото", "Photo")).tooltip(icons ? "bridge.icon/1:photo" : "").enabled(backend.canAttach(player, false)).build();
+            boolean inline = supportsInline(player);
+            var toolbar = inline ? new ChatSurface(ChatSurface.Anchor.LEFT, "open", media, items)
+                    : new ChatSurface(ChatSurface.Anchor.LEFT, "open", media);
             var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
-                    .tooltip(ChatSurface.SPLIT_TOOLBAR).chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
+                    .tooltip(inline ? ChatSurface.INLINE : ChatSurface.SPLIT_TOOLBAR)
+                    .chatToolbar(toolbar)
                     .add(choice, openButton, voice, photo).build();
-            int schema = media.values().stream().anyMatch(view -> view.origin().getRawFragment() != null)
+            int schema = inline ? ChatSurface.INLINE_SCHEMA : media.values().stream().anyMatch(view -> view.origin().getRawFragment() != null)
                     ? MediaView.PINNED_HTTPS_SCHEMA : 37;
             return new UiDocument(TEMPLATE, schema, root, UiDocument.Surface.CHAT_COMPOSER);
         }
@@ -462,6 +486,7 @@ public final class Dev38ChatSurface implements AutoCloseable {
     }
 
     private static final class View {
+        final LinkedHashMap<String, String> items = new LinkedHashMap<>();
         final LinkedHashMap<String, MediaView> media = new LinkedHashMap<>();
         UUID session;
         UiDocument displayed;

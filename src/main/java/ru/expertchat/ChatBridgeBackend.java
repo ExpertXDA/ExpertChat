@@ -269,8 +269,10 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
                         ? chat.storage.react(id, owner, value).thenApply(ignored -> 1) : CompletableFuture.completedFuture(0);
                 case "pin" -> !record.direct() && Set.of("true", "false").contains(value) && player.hasPermission("expertchat.pin")
                         ? chat.storage.pin(id, Boolean.parseBoolean(value)) : CompletableFuture.completedFuture(0);
-                case "report" -> chat.storage.report(new Report(UUID.randomUUID(), id, owner, "Сообщение из истории ExpertChat",
-                        System.currentTimeMillis(), null));
+                case "report" -> player.hasPermission("expertchat.report")
+                        ? chat.storage.report(new Report(UUID.randomUUID(), id, owner, "Сообщение из истории ExpertChat",
+                                System.currentTimeMillis(), null))
+                        : CompletableFuture.completedFuture(0);
                 default -> CompletableFuture.completedFuture(0);
             };
             return change.thenCompose(updated -> chat.main(() -> {

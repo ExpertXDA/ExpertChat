@@ -70,9 +70,13 @@ final class BridgeVoiceProvider implements VoiceProvider {
 
     private void applySpeechDelegates(Channel channel) {
         try {
-            channel.speechDelegates(speechDelegates);
-        } catch (LinkageError | UnsupportedOperationException olderBridge) {
-            // Call audio works with the earlier SDK.
+            channel.speechProcessors(speechDelegates);
+        } catch (NoSuchMethodError | UnsupportedOperationException olderBridge) {
+            try {
+                channel.speechDelegates(speechDelegates);
+            } catch (LinkageError | UnsupportedOperationException unavailable) {
+                // Older SDKs still route calls without speech processors.
+            }
         }
     }
 

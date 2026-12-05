@@ -25,15 +25,15 @@ import static ru.expertchat.bridge.Dev38Messenger.*;
 
 final class Dev38MessengerLayout {
     private static final int WIDTH = 612;
-    private static final int SIDEBAR = 174;
+    private static final int SIDEBAR = 152;
     private static final int THREAD = WIDTH - SIDEBAR - 4;
     private static final int ROW_HEIGHT = 32;
     private static final String FLAT_WINDOW = "bridge.window/flat/1";
     private static final String BUBBLE_SIDES = "bridge.measured/bubbles/1:";
     private static final int MAX_FEED_HEIGHT = 115;
     private static final int DRAFT_HEIGHT = 20;
-    private static final int ATTACHMENT_HEIGHT = 44;
-    private static final int STICKER_HEIGHT = 64;
+    private static final int ATTACHMENT_HEIGHT = 64;
+    private static final int STICKER_HEIGHT = 72;
     private static final int EXPRESSION_TABS_HEIGHT = 16;
     private static final int COLUMN_GAP = 4;
     private static final int TOOL_SIZE = 17;
@@ -43,8 +43,8 @@ final class Dev38MessengerLayout {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault());
     private static final Set<String> TOGGLES = Set.of("reducedmotion", "gifautoplay", "mentions", "notifications", "calls",
             "groupcalls", "typing", "showtyping", "showimages", "glass", "blur");
-    private static final UiPresentation.Theme DARK = new UiPresentation.Theme(0xED101522, 0xFF182437, 0xFF25334B,
-            0xFF47658A, 0xFFF2F6FF, 0xFFB4C4D9, 0xFF79DFFF, GLOBAL, 0xFFE4DBFF, 0xFFFFA8AA, LOCAL);
+    private static final UiPresentation.Theme DARK = new UiPresentation.Theme(0xF817202C, 0xFF1E2D3C, 0xFF2A3D50,
+            0xFF435B70, 0xFFF2F6FF, 0xFFABBDCD, 0xFF62DCC9, GLOBAL, 0xFFE4DBFF, 0xFFFFA8AA, LOCAL);
     private static final UiPresentation.Theme LIGHT = new UiPresentation.Theme(0xECF1F1FA, 0xFFE4E7F5, 0xFFD8DDF1,
             0xFF727A9B, 0xFF161827, 0xFF4F5671, 0xFF005D78, 0xFF554088, 0xFF45316B, 0xFF982C37, 0xFF24694B);
 
@@ -172,7 +172,9 @@ final class Dev38MessengerLayout {
     private UiDocument.Node composer(Player player, Window view, boolean picker, boolean viewport) {
         int maxText = Math.clamp(backend.maxDraftCodePoints(player), 1, 2047);
         boolean buttons = viewport && view.edit == null && view.attachment == null;
+        boolean send = view.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
         int draftWidth = buttons ? THREAD - (view.schema >= 38 ? 108 : 144) : !picker && view.attachment != null ? THREAD - TOOL_SIZE - 4 : THREAD;
+        if (send) draftWidth -= 25;
         var inputRow = UiNodes.node(picker || viewport ? "compose-input" : "composer", ROW).size(THREAD, DRAFT_HEIGHT)
                 .add(UiNodes.node("draft", LOCAL_DRAFT).size(draftWidth, DRAFT_HEIGHT)
                         .text(word(player, "Сообщение…", "Message…"))
@@ -195,6 +197,8 @@ final class Dev38MessengerLayout {
         } else if (view.attachment != null) {
             inputRow.add(toolArea("attachment-tools", tool("clear-attachment", 0, 0, "×", word(player, "Снять вложение", "Remove attachment"))));
         }
+        if (send) inputRow.add(UiNodes.node("send-draft", BUTTON).size(22, DRAFT_HEIGHT)
+                .text(word(player, "Отправить", "Send")).tooltip("bridge.icon/1:send:draft").action(action("submit")).build());
         if (!picker) return inputRow.build();
         var container = UiNodes.node("composer", COLUMN).size(THREAD, DRAFT_HEIGHT + 4 + pickerHeight(view));
         if (expressionPicker(view)) return container.add(expressions(player, view), inputRow.build()).build();
@@ -270,13 +274,33 @@ final class Dev38MessengerLayout {
             return panel.add(text("sticker-status", label, THREAD, 14)).build();
         }
         var entries = UiNodes.node("sticker-list", SCROLL).size(THREAD, catalog.pages() > 1 ? 46 : STICKER_HEIGHT);
+        boolean tiles = view.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
+        int line = 0;
         for (var pack : catalog.packs()) {
+            if (tiles) entries.add(text("pack-" + line++, limit(pack.name(), 24), 150, 12));
+            var cells = new ArrayList<UiDocument.Node>();
             for (var sticker : pack.stickers()) {
                 String key = stickerKey(pack.id(), sticker.id());
-                String description = limit(pack.name() + " · " + sticker.name(), 80);
-                entries.add(UiNodes.node(key, BUTTON).size(158, 16).text(limit(sticker.name(), 26)).tooltip(description)
-                        .enabled(!view.inputPending).action(action("sticker")).build());
+                var preview = view.stickerPreviews.get(key);
+                if (tiles) {
+                    var cell = preview == null ? UiNodes.node(key, BUTTON).size(42, 36)
+                            .text(limit(sticker.name(), 7))
+                            : UiNodes.node(key, MEDIA_VIEW).size(42, 36).text(sticker.name())
+                                    .media(preview).tooltip(dev.expertbridge.api.MediaView.PREVIEW_BUTTON);
+                    cells.add(cell.enabled(!view.inputPending).action(action("sticker")).build());
+                    if (cells.size() == 4) {
+                        entries.add(UiNodes.node("sticker-grid-" + line++, ROW).size(180, 36)
+                                .add(cells.toArray(UiDocument.Node[]::new)).build());
+                        cells.clear();
+                    }
+                } else {
+                    entries.add(UiNodes.node(key, BUTTON).size(158, 16).text(limit(sticker.name(), 26))
+                            .tooltip(limit(pack.name() + " · " + sticker.name(), 80))
+                            .enabled(!view.inputPending).action(action("sticker")).build());
+                }
             }
+            if (!cells.isEmpty()) entries.add(UiNodes.node("sticker-grid-" + line++, ROW).size(180, 36)
+                    .add(cells.toArray(UiDocument.Node[]::new)).build());
         }
         panel.add(entries.build());
         if (catalog.pages() > 1) {
@@ -420,7 +444,7 @@ final class Dev38MessengerLayout {
             case "reply", "like" -> conversation.writable();
             case "edit" -> own && conversation.writable() && "TEXT".equalsIgnoreCase(row.kind());
             case "delete" -> own || player.hasPermission("expertchat.moderate");
-            case "pin" -> player.hasPermission("expertchat.moderate");
+            case "pin" -> player.hasPermission("expertchat.pin");
             case "report" -> !own && player.hasPermission("expertchat.report");
             case "card" -> "CARD".equalsIgnoreCase(row.kind());
             default -> false;
@@ -431,8 +455,15 @@ final class Dev38MessengerLayout {
         return Set.of("IMAGE", "GIF", "STICKER").stream().anyMatch(value -> value.equalsIgnoreCase(row.kind()));
     }
 
-    UiDocument settings(Player player) {
+    UiDocument settings(Player player, int schema) {
         var body = UiNodes.node("settings-scroll", SCROLL).size(246, 145);
+        boolean voiceVolume = schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
+        if (voiceVolume) {
+            body.add(text("sound-heading", word(player, "Звук", "Audio"), 242, 11),
+                    UiNodes.node("voice-note-volume", SLIDER).size(242, 18)
+                            .text(word(player, "Громкость голосовых (%)", "Voice note volume (%)"))
+                            .tooltip(dev.expertbridge.api.MediaView.VOICE_VOLUME).number(100, 0, 100, 1).build());
+        }
         body.add(text("appearance-heading", word(player, "Оформление", "Appearance"), 242, 11),
                 choice("theme", word(player, "Тема", "Theme"), backend.preference(player, "theme", "dark"),
                         List.of(option("dark", word(player, "Тёмная", "Dark")), option("light", word(player, "Светлая", "Light")))),
@@ -455,7 +486,7 @@ final class Dev38MessengerLayout {
                 toggle(player, "notifications", "Уведомления каналов", "Channel notifications", true),
                 toggle(player, "calls", "Входящие звонки", "Incoming calls", true),
                 toggle(player, "groupcalls", "Групповые приглашения", "Group invitations", true));
-        return new UiDocument(SETTINGS, 33, UiNodes.node("root", PANEL).size(246, 145)
+        return new UiDocument(SETTINGS, voiceVolume ? dev.expertbridge.api.ChatSurface.INLINE_SCHEMA : 33, UiNodes.node("root", PANEL).size(246, 145)
                 .text(word(player, "Настройки ExpertChat", "ExpertChat settings")).tooltip(FLAT_WINDOW).presentation(style(player)).add(body.build()).build());
     }
 

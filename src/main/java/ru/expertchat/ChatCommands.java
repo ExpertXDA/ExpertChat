@@ -381,8 +381,11 @@ final class ChatCommands implements TabExecutor, Listener {
                         tell(player, "denied");
                     }
                 }
-                case "report" -> changed(player, chat.storage.report(new Report(UUID.randomUUID(), id, player.getUniqueId(),
-                        bounded(text, 512), System.currentTimeMillis(), null)));
+                case "report" -> {
+                    if (!player.hasPermission("expertchat.report")) tell(player, "denied");
+                    else changed(player, chat.storage.report(new Report(UUID.randomUUID(), id, player.getUniqueId(),
+                            bounded(text, 512), System.currentTimeMillis(), null)));
+                }
                 default -> throw new IllegalStateException(action);
             }
         }, () -> tell(player, "unavailable"));

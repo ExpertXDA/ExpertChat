@@ -38,6 +38,7 @@ permissions:
   expertchat.channel.staff.history: {default: op}
   expertchat.admin: {default: op}
   expertchat.moderate: {default: op}
+  expertchat.report: {default: true}
   expertchat.pin: {default: op}
   expertchat.spy.local: {default: op}
   expertchat.spy.social: {default: op}

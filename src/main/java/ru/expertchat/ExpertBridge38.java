@@ -136,6 +136,15 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
 
             @Override public void composerActivity(Player player, boolean open) { composer(player, open); }
 
+            @Override public void retryMedia(Player player, UUID delivery) {
+                var recent = recentAttachments.get(player.getUniqueId());
+                UUID attachment = recent == null ? null : recent.get(delivery);
+                if (attachment != null) {
+                    composer(player, true);
+                    previewAttachment(player, delivery, attachment);
+                }
+            }
+
             @Override public void callAction(Player player, UUID invitation, boolean accept) {
                 calls.handleAction(player, invitation, accept);
             }
@@ -231,11 +240,11 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     }
 
     private UiDocument attachmentDocument(Player player, String title, String target, AttachmentInput lease, String status) {
-        var root = UiNodes.node("upload", UiDocument.Kind.COLUMN).size(208, 88).text(title)
+        var root = UiNodes.node("upload", UiDocument.Kind.COLUMN).size(240, 122).text(title)
                 .tooltip("bridge.window/flat/1").presentation(messenger.presentation(player))
                 .add(UiNodes.node("target", UiDocument.Kind.TEXT).size(208, 13).text(target).build());
         if (lease == null) root.add(UiNodes.node("status", UiDocument.Kind.TEXT).size(208, 15).text(status).build());
-        else root.add(UiNodes.node("input", UiDocument.Kind.ATTACHMENT_INPUT).size(208, 52)
+        else root.add(UiNodes.node("input", UiDocument.Kind.ATTACHMENT_INPUT).size(240, 94)
                 .action(SEND_ATTACHMENT).text(title).attachment(lease).build());
         int schema = lease != null && lease.origin().getRawFragment() != null ? MediaView.PINNED_HTTPS_SCHEMA : 37;
         return new UiDocument(ATTACHMENT, schema, root.build());
@@ -301,7 +310,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
 
     private void composer(Player player, boolean open) {
         if (!open) {
-            endComposer(player);
+            if (!surface.supportsInline(player)) endComposer(player);
             return;
         }
         surface.composerSession(player).ifPresent(session -> {
@@ -343,6 +352,10 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         return surface.system(viewer.getUniqueId(), delivery, rendered);
     }
 
+    @Override public boolean item(Player viewer, UUID delivery, Component rendered, String item) {
+        return surface.item(viewer, delivery, rendered, item);
+    }
+
     @Override public void changed(String destination, UUID message) {
         backend.changed(message);
         messenger.delivered(destination, message);
@@ -361,6 +374,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         var recent = recentAttachments.computeIfAbsent(viewer.getUniqueId(), viewerId -> new LinkedHashMap<>());
         recent.put(message, attachment);
         if (recent.size() > 16) recent.pollFirstEntry();
+        if (surface.supportsInline(viewer) && !composers.containsKey(viewer.getUniqueId())) composer(viewer, true);
         previewAttachment(viewer, message, attachment);
     }
 

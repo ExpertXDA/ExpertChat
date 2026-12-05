@@ -38,6 +38,16 @@ public final class Dev38Media {
         return media.stageUiSticker(player, scope, pack, sticker).thenApply(result -> result.map(MediaAttachment::id));
     }
 
+    CompletableFuture<Optional<MediaView>> stickerPreview(UUID player, String pack, ru.expertchat.media.StickerPacks.Sticker sticker) {
+        if (!httpAvailable(player) || !canRender(sticker.media())) return CompletableFuture.completedFuture(Optional.empty());
+        return media.issueStickerPreview(player, pack, sticker.id()).thenApply(result -> result.map(grant -> {
+            var a = sticker.media();
+            return new MediaView(origin(grant.url()), new MediaView.Ref(a.id().toString(), format(a), a.sha256(),
+                    a.width(), a.height(), Math.toIntExact(a.size()), grant.expiresAt().toEpochMilli(),
+                    grant.url().getRawPath(), grant.bearer()), fallback(sticker.name()), a.frames() > 1);
+        }));
+    }
+
     public void open(UUID player, UiScope scope) {
         media.openUiScope(player, scope);
     }

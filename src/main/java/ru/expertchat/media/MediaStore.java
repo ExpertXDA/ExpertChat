@@ -44,6 +44,12 @@ final class MediaStore {
                 if (id == null || !regular(file)) continue;
                 try {
                     Entry entry = load(file, id);
+                    if (entry.active() && entry.catalogKey() == null && persistentImage(entry.attachment())
+                            && entry.attachment().expiresAt().toEpochMilli() != Long.MAX_VALUE) {
+                        entry = new Entry(entry.owner(), expires(entry.attachment(), Instant.ofEpochMilli(Long.MAX_VALUE)),
+                                entry.messageId(), true, entry.stickerSource(), null, entry.uiScope());
+                        save(entry);
+                    }
                     if (!entry.usable(Instant.now()) && entry.catalogKey() == null) {
                         deleteFiles(id);
                     } else {
@@ -129,7 +135,9 @@ final class MediaStore {
         Instant now = Instant.now();
         if (entry == null || !messageId.equals(entry.messageId()) || !entry.usable(now)) return false;
         if (entry.active()) return true;
-        update(new Entry(entry.owner(), expires(entry.attachment(), now.plus(settings.retention().get(entry.attachment().kind()))),
+        var expiresAt = persistentImage(entry.attachment()) ? Instant.ofEpochMilli(Long.MAX_VALUE)
+                : now.plus(settings.retention().get(entry.attachment().kind()));
+        update(new Entry(entry.owner(), expires(entry.attachment(), expiresAt),
                 messageId, true, entry.stickerSource(), null, entry.uiScope()));
         return true;
     }
@@ -206,6 +214,10 @@ final class MediaStore {
         List<UUID> removed = entries.values().stream().filter(entry -> messageId.equals(entry.messageId()))
                 .map(entry -> entry.attachment().id()).toList();
         for (UUID id : removed) remove(id);
+    }
+
+    private static boolean persistentImage(MediaAttachment attachment) {
+        return attachment.kind() == MediaKind.IMAGE || attachment.kind() == MediaKind.GIF;
     }
 
     synchronized void expire(Instant now, Predicate<String> catalogExists) throws IOException {
