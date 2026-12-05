@@ -68,6 +68,8 @@ Set `aliases.exclusive-private: true` in `config.yml` to route explicit vanilla,
 
 Grant `expertchat.moderation.bypass` to exempt a player from blocked words, link and caps filters, spam, duplicate messages and slow mode. Channel permissions, mutes and message size limits still apply.
 
+[All permissions and LuckPerms examples](docs/permissions.en.md).
+
 ## Integration guides
 
 - [Calls and voice providers](docs/calls.en.md) and [music discs](docs/music-discs.en.md).
