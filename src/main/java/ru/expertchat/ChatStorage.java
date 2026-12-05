@@ -33,6 +33,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,6 +44,7 @@ final class ChatStorage implements AutoCloseable {
     private static final GsonComponentSerializer JSON = GsonComponentSerializer.gson();
     private static final String MESSAGE_COLUMNS = "m.id,m.destination,m.author,m.author_name,m.peer,m.world,m.kind,m.text,m.body,m.created,m.reply,m.attachment,m.edited,m.deleted,m.pinned";
     private final ThreadPoolExecutor executor;
+    private final Semaphore queueSlots;
     private final Logger logger;
     private final Setup setup;
     private final AtomicBoolean closing = new AtomicBoolean();
@@ -87,9 +89,30 @@ final class ChatStorage implements AutoCloseable {
     record DraftWrite(UUID message, boolean created) {}
     record DirectPeer(UUID player, String name) {}
 
+    final class SaveReservation {
+        private final AtomicBoolean used = new AtomicBoolean();
+
+        CompletableFuture<UUID> save(Message message, Set<UUID> viewers, Card card) {
+            if (!used.compareAndSet(false, true)) {
+                return CompletableFuture.failedFuture(new IllegalStateException("Storage reservation already completed"));
+            }
+            return submitReserved(() -> transaction(() -> {
+                insertMessage(message, viewers, card);
+                return message.id();
+            }));
+        }
+
+        void cancel() {
+            if (used.compareAndSet(false, true)) {
+                queueSlots.release();
+            }
+        }
+    }
+
     ChatStorage(Setup setup, Logger logger) {
         this.setup = setup;
         this.logger = logger;
+        queueSlots = new Semaphore(setup.queue);
         executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(setup.queue), work -> {
             Thread thread = new Thread(work, "ExpertChat-SQL");
             thread.setDaemon(true);
@@ -142,6 +165,17 @@ final class ChatStorage implements AutoCloseable {
 
     boolean ready() { return ready; }
     int queued() { return executor.getQueue().size(); }
+
+    SaveReservation reserveSave() {
+        if (!ready || !queueSlots.tryAcquire()) {
+            return null;
+        }
+        if (!ready) {
+            queueSlots.release();
+            return null;
+        }
+        return new SaveReservation();
+    }
 
     CompletableFuture<UserData> user(UUID player, String name) {
         return submit(() -> {
@@ -536,9 +570,17 @@ final class ChatStorage implements AutoCloseable {
     }
 
     private <T> CompletableFuture<T> submit(Callable<T> work) {
+        if (!queueSlots.tryAcquire()) {
+            return CompletableFuture.failedFuture(new RejectedExecutionException("ExpertChat storage queue is full"));
+        }
+        return submitReserved(work);
+    }
+
+    private <T> CompletableFuture<T> submitReserved(Callable<T> work) {
         CompletableFuture<T> future = new CompletableFuture<>();
         try {
             executor.execute(() -> {
+                queueSlots.release();
                 try {
                     future.complete(work.call());
                 } catch (Exception | LinkageError failure) {
@@ -546,6 +588,7 @@ final class ChatStorage implements AutoCloseable {
                 }
             });
         } catch (RejectedExecutionException failure) {
+            queueSlots.release();
             future.completeExceptionally(failure);
         }
         return future;

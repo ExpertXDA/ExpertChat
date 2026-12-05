@@ -64,7 +64,7 @@ final class ChatService implements ExpertChatApi, Listener {
     private final List<FormatProvider> formatProviders = new ArrayList<>();
     private final List<RestrictionProvider> restrictions = new ArrayList<>();
     private final List<VisibilityProvider> visibility = new ArrayList<>();
-    private final Map<ChatEvent, Plan> nativeMessages = new IdentityHashMap<>();
+    private final Map<ChatEvent, NativeMessage> nativeMessages = new IdentityHashMap<>();
     private final Map<ChatStorage.DraftKey, CompletableFuture<UUID>> draftWrites = new HashMap<>();
     private ChatConfig config;
     private ChatPresentation presentation = ChatPresentation.VANILLA;
@@ -76,6 +76,7 @@ final class ChatService implements ExpertChatApi, Listener {
     private record Selection(Channel channel, String text) {}
     private record Mark(long time, String normalized) {}
     private record Plan(Message message, Card card, Set<UUID> viewers, Component rendered, Player author, Route route) {}
+    private record NativeMessage(Plan plan, ChatStorage.SaveReservation reservation) {}
 
     private static final class Session {
         Preferences preferences;
@@ -671,28 +672,47 @@ final class ChatService implements ExpertChatApi, Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void prepareNative(ChatEvent event) {
         Player author = event.getPlayer();
-        String original = PLAIN.serialize(event.message());
-        Selection selection = routeInput(author, original);
-        Draft draft = draft(author, selection.text);
-        Component originalBody = draft.text.equals(original) && !author.hasPermission("expertchat.format") ? event.message() : null;
-        Plan plan = prepare(author, route(selection.channel), draft, originalBody, null, UUID.randomUUID(),
-                draft.cardType == null ? Content.TEXT : Content.CARD, null);
-        if (plan == null) {
+        ChatStorage.SaveReservation reservation = storage.reserveSave();
+        if (reservation == null) {
             event.setCancelled(true);
+            author.sendMessage(ASYNC_UNAVAILABLE);
             return;
         }
-        event.viewers().removeIf(viewer -> viewer instanceof Player target ? !plan.viewers.contains(target.getUniqueId()) : !(viewer instanceof ConsoleCommandSender));
-        event.renderer(ChatRenderer.viewerUnaware((source, name, message) -> plan.rendered));
-        nativeMessages.put(event, plan);
+        boolean retained = false;
+        try {
+            String original = PLAIN.serialize(event.message());
+            Selection selection = routeInput(author, original);
+            Draft draft = draft(author, selection.text);
+            Component originalBody = draft.text.equals(original) && !author.hasPermission("expertchat.format") ? event.message() : null;
+            Plan plan = prepare(author, route(selection.channel), draft, originalBody, null, UUID.randomUUID(),
+                    draft.cardType == null ? Content.TEXT : Content.CARD, null);
+            if (plan == null) {
+                return;
+            }
+            event.viewers().removeIf(viewer -> viewer instanceof Player target ? !plan.viewers.contains(target.getUniqueId()) : !(viewer instanceof ConsoleCommandSender));
+            event.renderer(ChatRenderer.viewerUnaware((source, name, message) -> plan.rendered));
+            nativeMessages.put(event, new NativeMessage(plan, reservation));
+            retained = true;
+        } finally {
+            if (!retained) {
+                reservation.cancel();
+                event.setCancelled(true);
+            }
+        }
     }
 
     @SuppressWarnings("deprecation")
     @EventHandler(priority = EventPriority.MONITOR)
     public void finishNative(ChatEvent event) {
-        Plan plan = nativeMessages.remove(event);
-        if (plan == null || event.isCancelled()) {
+        NativeMessage nativeMessage = nativeMessages.remove(event);
+        if (nativeMessage == null) {
             return;
         }
+        if (event.isCancelled()) {
+            nativeMessage.reservation.cancel();
+            return;
+        }
+        Plan plan = nativeMessage.plan;
         Set<UUID> viewers = new HashSet<>();
         for (Audience audience : event.viewers()) {
             if (audience instanceof Player player && plan.viewers.contains(player.getUniqueId())) {
@@ -707,7 +727,7 @@ final class ChatService implements ExpertChatApi, Listener {
                 }
             }
         }
-        save(plan, Set.copyOf(viewers)).thenCompose(id -> main(() -> {
+        nativeMessage.reservation.save(plan.message, Set.copyOf(viewers), plan.card).thenCompose(id -> main(() -> {
             presentation.changed(plan.message.destination(), id);
             return id;
         })).exceptionally(error -> {
