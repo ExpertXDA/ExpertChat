@@ -6,6 +6,7 @@ aliases:
   reply: true
   mute: false
   override-existing: false
+  exclusive-private: false
 chat:
   # Maximum number of Unicode code points in a message.
   max-length: 256

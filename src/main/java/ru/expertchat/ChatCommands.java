@@ -13,6 +13,10 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import ru.expertchat.ChatModel.Message;
 import ru.expertchat.ChatModel.Mode;
 import ru.expertchat.ChatModel.Penalty;
@@ -36,7 +40,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
-final class ChatCommands implements TabExecutor {
+final class ChatCommands implements TabExecutor, Listener {
     private static final List<String> COMMANDS = List.of("expertchat", "chat", "ecmsg", "ecreply", "ecignore", "showitem", "showinv", "showender");
     private static final List<String> PLAY = List.of("local", "global", "toggle", "channel", "settings", "history", "send",
             "answer", "edit", "delete", "react", "pin", "report", "sticker", "stickers", "attachment");
@@ -62,6 +66,32 @@ final class ChatCommands implements TabExecutor {
             delegates.put(name, command);
         }
         plugin.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> installAliases(event.registrar()));
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void redirectLegacyPrivateMessage(PlayerCommandPreprocessEvent event) {
+        if (!chat.config().settings().getBoolean("aliases.exclusive-private")) return;
+        String[] tokens = event.getMessage().substring(1).stripLeading().split("\\s+");
+        String label = lower(tokens[0]);
+        int argumentsStart = 1;
+        if (label.equals("cmi") || label.equals("cmi:cmi") || label.equals("essentials:essentials")) {
+            if (tokens.length < 2) return;
+            label = lower(tokens[1]);
+            argumentsStart = 2;
+        } else if (label.startsWith("minecraft:") || label.startsWith("cmi:") || label.startsWith("essentials:")) {
+            label = label.substring(label.indexOf(':') + 1);
+        } else {
+            return;
+        }
+        String target = switch (label) {
+            case "msg", "tell", "w", "m", "pm", "message", "whisper" -> "ecmsg";
+            case "reply", "r" -> "ecreply";
+            default -> null;
+        };
+        if (target == null) return;
+        event.setCancelled(true);
+        delegates.get(target).execute(event.getPlayer(), target, Arrays.copyOfRange(tokens, argumentsStart, tokens.length));
     }
 
     private void installAliases(Commands registrar) {
