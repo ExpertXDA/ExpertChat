@@ -1,4 +1,4 @@
-# ExpertChat 1.2.0
+# ExpertChat 1.2.2
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -6,11 +6,11 @@ ExpertChat adds local and global channels, direct messages, history, item cards 
 
 ## Install and build
 
-1. Run Paper or Leaf **1.21.11** with **Java 21**. Copy `ExpertChat-1.2.0.jar` to `plugins/` and restart the server.
+1. Run Paper or Leaf **1.21.11** with **Java 21**. Copy `ExpertChat-1.2.2.jar` to `plugins/` and restart the server.
 2. Run `/expertchat diagnostics`. The initial configuration uses SQLite. To use PostgreSQL, set `driver: postgresql` and configure the existing database in `storage.yml` before startup.
 3. Install matching client and server builds of ExpertBridge for the messenger and client chat toolbar. The enhanced interface requires UI schema 33. Ordinary Minecraft clients can use chat and commands, including servers running ExpertChat on its own.
 
-Build with `./gradlew build -PexpertBridgeApi=<path-to-api-jar>` or the Windows wrapper `gradlew.bat`. You can supply the Bridge binary archive with `-PexpertBridgeBundle=<path-to-binary-zip>`. The build verifies the [ExpertBridge 4.0.0](https://github.com/ExpertXDA/ExpertBridge/releases/tag/v4.0.0) SDK hash and writes the plugin JAR to `build/libs/`.
+Build with `./gradlew build -PexpertBridgeApi=<path-to-api-jar>` or the Windows wrapper `gradlew.bat`. You can supply the Bridge binary archive with `-PexpertBridgeBundle=<path-to-binary-zip>`. The build verifies the ExpertBridge 4.0.0 SDK hash and writes the plugin JAR to `build/libs/`. [ExpertBridge SDK and binary archive](https://github.com/ExpertXDA/ExpertBridge/releases/tag/v4.0.0).
 
 ## Channels
 

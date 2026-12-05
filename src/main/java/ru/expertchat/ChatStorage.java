@@ -90,26 +90,6 @@ final class ChatStorage implements AutoCloseable {
     record DraftState(Message message, boolean pending) {}
     record DirectPeer(UUID player, String name) {}
 
-    final class SaveReservation {
-        private final AtomicBoolean used = new AtomicBoolean();
-
-        CompletableFuture<UUID> save(Message message, Set<UUID> viewers, Card card) {
-            if (!used.compareAndSet(false, true)) {
-                return CompletableFuture.failedFuture(new IllegalStateException("Storage reservation already completed"));
-            }
-            return submitReserved(() -> transaction(() -> {
-                insertMessage(message, viewers, card);
-                return message.id();
-            }));
-        }
-
-        void cancel() {
-            if (used.compareAndSet(false, true)) {
-                normalSlots.release();
-            }
-        }
-    }
-
     ChatStorage(Setup setup, Logger logger) {
         this.setup = setup;
         this.logger = logger;
@@ -168,17 +148,6 @@ final class ChatStorage implements AutoCloseable {
     boolean ready() { return ready; }
     int queued() { return executor.getQueue().size(); }
 
-    SaveReservation reserveSave() {
-        if (!ready || !normalSlots.tryAcquire()) {
-            return null;
-        }
-        if (!ready) {
-            normalSlots.release();
-            return null;
-        }
-        return new SaveReservation();
-    }
-
     CompletableFuture<UserData> user(UUID player, String name) {
         return submit(() -> {
             update("INSERT INTO ec_identity(player,name,lookup,seen) VALUES(?,?,?,?) ON CONFLICT(player) DO UPDATE SET name=excluded.name,lookup=excluded.lookup,seen=excluded.seen",
@@ -213,6 +182,16 @@ final class ChatStorage implements AutoCloseable {
     CompletableFuture<Integer> preference(UUID player, String key, String value) {
         return submit(() -> update("INSERT INTO ec_pref(player,setting,value) VALUES(?,?,?) ON CONFLICT(player,setting) DO UPDATE SET value=excluded.value",
                 player, key, value));
+    }
+
+    CompletableFuture<Void> channelSelection(UUID player, String channel) {
+        return submit(() -> transaction(() -> {
+            update("INSERT INTO ec_pref(player,setting,value) VALUES(?, 'channel', ?) ON CONFLICT(player,setting) DO UPDATE SET value=excluded.value",
+                    player, channel);
+            update("INSERT INTO ec_pref(player,setting,value) VALUES(?, 'mode', 'TOGGLE') ON CONFLICT(player,setting) DO UPDATE SET value=excluded.value",
+                    player);
+            return null;
+        }));
     }
 
     CompletableFuture<Integer> ignore(UUID player, UUID other, boolean ignored) {

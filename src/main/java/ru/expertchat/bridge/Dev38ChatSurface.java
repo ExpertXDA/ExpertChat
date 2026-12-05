@@ -11,12 +11,12 @@ import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiNodes;
 import dev.expertbridge.api.Uis;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,17 +30,33 @@ public final class Dev38ChatSurface implements AutoCloseable {
     private static final ActionId TEMPLATE = action("composer");
     private static final ActionId LIFECYCLE = action("composer_lifecycle");
     private static final ActionId TOGGLE = action("composer_toggle");
+    private static final ActionId PREFIX = action("composer_prefix");
     private static final ActionId OPEN = action("composer_open");
     private static final ActionId ACCEPT = action("call_accept");
     private static final ActionId DECLINE = action("call_decline");
     private static final int MAX_MEDIA = 16;
     private static final int[] NEGOTIATION_DELAY = {2, 8, 20, 40};
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
+    private static final LegacyComponentSerializer STYLED =
+            LegacyComponentSerializer.builder().hexColors().useUnusualXRepeatedCharacterHexFormat().build();
+    private static final ClientNotices.ChatOperation STYLED_SYSTEM = styledOperation();
+
+    private static ClientNotices.ChatOperation styledOperation() {
+        try {
+            return ClientNotices.ChatOperation.valueOf("STYLED_SYSTEM");
+        } catch (IllegalArgumentException unavailable) {
+            return null;
+        }
+    }
 
     public interface Backend {
         String channelLabel(Player player);
 
         void toggle(Player player);
+
+        boolean isPrefixMode(Player player);
+
+        void prefixMode(Player player);
 
         boolean open(Player player);
 
@@ -152,21 +168,15 @@ public final class Dev38ChatSurface implements AutoCloseable {
         if (full.isBlank() || full.length() > 400) {
             return false;
         }
+        String styled = STYLED.serialize(rendered.replaceText(builder -> builder.matchLiteral("§").replacement("§§")));
+        if (!styled.equals(full)) {
+            if (STYLED_SYSTEM == null || styled.length() > 1800) return false;
+            String compact = styled.length() <= 600 ? styled : ellipsize(full, 160).replace("§", "§§");
+            return deliver(viewer, new ClientNotices.ChatEntry(STYLED_SYSTEM,
+                    deliveryId.toString(), "", compact, styled));
+        }
         return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.SYSTEM,
                 deliveryId.toString(), "", ellipsize(full, 160), full));
-    }
-
-    /** Appends an expanded-only note to a matching native signed message. No native delivery is replaced. */
-    public boolean decorate(UUID viewer, UUID deliveryId, byte[] exactSignature, Component annotation) {
-        if (exactSignature == null || exactSignature.length != 256) {
-            return false;
-        }
-        String note = PLAIN.serialize(annotation).replace('\n', ' ').replace('\r', ' ').strip();
-        if (note.isEmpty()) {
-            return false;
-        }
-        return deliver(viewer, new ClientNotices.ChatEntry(ClientNotices.ChatOperation.SIGNED_DECORATION,
-                deliveryId.toString(), HexFormat.of().formatHex(exactSignature), "", ellipsize(note, 400)));
     }
 
     public boolean remove(UUID viewer, UUID deliveryId) {
@@ -292,7 +302,8 @@ public final class Dev38ChatSurface implements AutoCloseable {
             }
         } else if (TOGGLE.equals(event.action()) && view.editing) {
             backend.toggle(player);
-            refresh(player);
+        } else if (PREFIX.equals(event.action()) && view.editing) {
+            backend.prefixMode(player);
         } else if (OPEN.equals(event.action()) && view.editing && !backend.open(player)) {
             player.sendMessage(Component.text(localize(player, "История доступна через /chat history.",
                     "Use /chat history to open chat history.")));
@@ -324,10 +335,13 @@ public final class Dev38ChatSurface implements AutoCloseable {
         String channel = backend.channelLabel(player);
         String channelLabel = channel == null || channel.isBlank() ? localize(player, "Канал", "Channel") : channel;
         var channelButton = UiNodes.node("channel", UiDocument.Kind.BUTTON).text(ellipsize(channelLabel, 80)).action(TOGGLE).build();
+        String prefix = localize(player, "По префиксу", "Prefix mode");
+        var prefixButton = UiNodes.node("prefix", UiDocument.Kind.BUTTON)
+                .text(backend.isPrefixMode(player) ? "✓ " + prefix : prefix).action(PREFIX).build();
         var openButton = UiNodes.node("open", UiDocument.Kind.BUTTON).text("ExpertChat").action(OPEN).build();
         var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(LIFECYCLE)
                 .chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "open", media))
-                .add(channelButton, openButton).build();
+                .add(channelButton, prefixButton, openButton).build();
         return new UiDocument(TEMPLATE, 33, root, UiDocument.Surface.CHAT_COMPOSER);
     }
 

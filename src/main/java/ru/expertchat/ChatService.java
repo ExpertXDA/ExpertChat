@@ -1,7 +1,5 @@
 package ru.expertchat;
 
-import io.papermc.paper.chat.ChatRenderer;
-import io.papermc.paper.event.player.AsyncChatEvent;
 import io.papermc.paper.event.player.ChatEvent;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
@@ -37,7 +35,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +45,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.regex.Pattern;
@@ -55,7 +54,6 @@ import java.util.regex.Pattern;
 final class ChatService implements ExpertChatApi, Listener {
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Pattern LINK = Pattern.compile("(?iu)(?:https?://|www\\.|discord\\.gg/)");
-    private static final Component ASYNC_UNAVAILABLE = Component.text("ExpertChat · Loading chat storage", NamedTextColor.GRAY);
     final ChatStorage storage;
     private final JavaPlugin plugin;
     private final ChatFormatting formatting;
@@ -64,7 +62,6 @@ final class ChatService implements ExpertChatApi, Listener {
     private final List<FormatProvider> formatProviders = new ArrayList<>();
     private final List<RestrictionProvider> restrictions = new ArrayList<>();
     private final List<VisibilityProvider> visibility = new ArrayList<>();
-    private final Map<ChatEvent, NativeMessage> nativeMessages = new IdentityHashMap<>();
     private final Map<ChatStorage.DraftKey, CompletableFuture<UUID>> draftWrites = new HashMap<>();
     private ChatConfig config;
     private ChatPresentation presentation = ChatPresentation.VANILLA;
@@ -76,7 +73,6 @@ final class ChatService implements ExpertChatApi, Listener {
     private record Selection(Channel channel, String text) {}
     private record Mark(long time, String normalized) {}
     private record Plan(Message message, Card card, Set<UUID> viewers, Component rendered, Player author, Route route) {}
-    private record NativeMessage(Plan plan, ChatStorage.SaveReservation reservation) {}
 
     private static final class Session {
         Preferences preferences;
@@ -299,7 +295,9 @@ final class ChatService implements ExpertChatApi, Listener {
     }
 
     Channel selected(Player player) {
-        Channel preferred = channel(preferences(player).get("channel", config.defaultChannel()));
+        var preferences = preferences(player);
+        Channel preferred = channel(preferences.mode() == Mode.PREFIX ? config.defaultChannel()
+                : preferences.get("channel", config.defaultChannel()));
         if (preferred != null && mayUseChannel(player, preferred)) {
             return preferred;
         }
@@ -313,8 +311,20 @@ final class ChatService implements ExpertChatApi, Listener {
             config.tell(player, "denied");
             return;
         }
-        putPreference(player, "channel", id, () -> {
-            config.tell(player, "channel", value.label());
+        if (!ready(player)) return;
+        Session session = session(player);
+        finish(storage.channelSelection(player.getUniqueId(), id), ignored -> {
+            if (session(player) == session) {
+                session.preferences = session.preferences.set("channel", id).set("mode", Mode.TOGGLE.name());
+                config.tell(player, "channel", value.label());
+                presentation.selected(player);
+            }
+        }, () -> config.tell(player, "unavailable"));
+    }
+
+    void setMode(Player player, Mode mode) {
+        putPreference(player, "mode", mode.name(), () -> {
+            config.tell(player, "setting", "mode", mode.name());
             presentation.selected(player);
         });
     }
@@ -534,6 +544,11 @@ final class ChatService implements ExpertChatApi, Listener {
 
     private Plan prepare(Player author, Route route, Draft draft, Component nativeBody, UUID reply, UUID messageId,
                          Content kind, UUID attachment) {
+        return prepare(author, route, draft, nativeBody, reply, messageId, kind, attachment, viewer -> true);
+    }
+
+    private Plan prepare(Player author, Route route, Draft draft, Component nativeBody, UUID reply, UUID messageId,
+                         Content kind, UUID attachment, Predicate<UUID> receivesInput) {
         if (!ready(author)) {
             return null;
         }
@@ -583,7 +598,8 @@ final class ChatService implements ExpertChatApi, Listener {
         }
         textBody = textBody.replaceText(TextReplacementConfig.builder().match(Pattern.compile("(?<![a-zA-Z0-9_])@[a-zA-Z0-9_]{1,16}"))
                 .replacement(builder -> builder.colorIfAbsent(NamedTextColor.AQUA)).build());
-        Set<UUID> viewers = receivers(author, route);
+        Set<UUID> viewers = new HashSet<>(receivers(author, route));
+        viewers.removeIf(receivesInput.negate());
         if (viewers.isEmpty() || !deliveryEvent(messageId, author, route.destination, kind, textBody, viewers)) {
             return null;
         }
@@ -653,88 +669,35 @@ final class ChatService implements ExpertChatApi, Listener {
                 || upper * 100 <= letters * settings.getInt("moderation.caps-max-percent");
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void availability(AsyncChatEvent event) {
-        if (!storage.ready()) {
-            event.setCancelled(true);
-            main(() -> {
-                if (event.getPlayer().isOnline()) {
-                    event.getPlayer().sendMessage(ASYNC_UNAVAILABLE);
-                }
-                return null;
-            });
-        }
-    }
-
-    // Paper fires ChatEvent with the result of AsyncChatEvent on the primary thread.
-    // Keep the native message in Paper's pipeline and intersect existing viewers.
+    // ChatEvent carries the cancellation and audience from Bukkit and Paper's asynchronous listeners.
     @SuppressWarnings("deprecation")
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void prepareNative(ChatEvent event) {
+    public void onChat(ChatEvent event) {
+        event.setCancelled(true);
         Player author = event.getPlayer();
-        ChatStorage.SaveReservation reservation = storage.reserveSave();
-        if (reservation == null) {
-            event.setCancelled(true);
-            author.sendMessage(ASYNC_UNAVAILABLE);
+        if (!ready(author)) {
             return;
         }
-        boolean retained = false;
-        try {
-            String original = PLAIN.serialize(event.message());
-            Selection selection = routeInput(author, original);
-            Draft draft = draft(author, selection.text);
-            Component originalBody = draft.text.equals(original) && !author.hasPermission("expertchat.format") ? event.message() : null;
-            Plan plan = prepare(author, route(selection.channel), draft, originalBody, null, UUID.randomUUID(),
-                    draft.cardType == null ? Content.TEXT : Content.CARD, null);
-            if (plan == null) {
-                return;
-            }
-            event.viewers().removeIf(viewer -> viewer instanceof Player target ? !plan.viewers.contains(target.getUniqueId()) : !(viewer instanceof ConsoleCommandSender));
-            event.renderer(ChatRenderer.viewerUnaware((source, name, message) -> plan.rendered));
-            nativeMessages.put(event, new NativeMessage(plan, reservation));
-            retained = true;
-        } finally {
-            if (!retained) {
-                reservation.cancel();
-                event.setCancelled(true);
-            }
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void finishNative(ChatEvent event) {
-        NativeMessage nativeMessage = nativeMessages.remove(event);
-        if (nativeMessage == null) {
-            return;
-        }
-        if (event.isCancelled()) {
-            nativeMessage.reservation.cancel();
-            return;
-        }
-        Plan plan = nativeMessage.plan;
         Set<UUID> viewers = new HashSet<>();
+        boolean echoConsole = false;
         for (Audience audience : event.viewers()) {
-            if (audience instanceof Player player && plan.viewers.contains(player.getUniqueId())) {
+            if (audience instanceof Player player) {
                 viewers.add(player.getUniqueId());
-                var signature = event.signedMessage().signature();
-                if (signature != null) {
-                    byte[] exact = signature.bytes();
-                    if (exact.length == 256) {
-                        presentation.signed(player, plan.message.id(), exact,
-                                Component.text(plan.route.channel.label()));
-                    }
-                }
+            } else if (audience instanceof ConsoleCommandSender) {
+                echoConsole = true;
             }
         }
-        nativeMessage.reservation.save(plan.message, Set.copyOf(viewers), plan.card).thenCompose(id -> main(() -> {
-            presentation.changed(plan.message.destination(), id);
-            return id;
-        })).exceptionally(error -> {
-            plugin.getLogger().log(Level.WARNING, "Could not save an ExpertChat native message", error);
-            return null;
+
+        String original = PLAIN.serialize(event.message());
+        Selection selection = routeInput(author, original);
+        Draft draft = draft(author, selection.text);
+        Component originalBody = draft.text.equals(original) && !author.hasPermission("expertchat.format") ? event.message() : null;
+        Plan plan = prepare(author, route(selection.channel), draft, originalBody, null, UUID.randomUUID(),
+                draft.cardType == null ? Content.TEXT : Content.CARD, null, viewers::contains);
+        boolean sendToConsole = echoConsole;
+        finish(publish(plan, pending -> deliver(pending, false, sendToConsole)), ignored -> {}, () -> {
+            if (author.isOnline()) config.tell(author, "unavailable");
         });
-        afterDelivery(plan, viewers);
     }
 
     CompletableFuture<UUID> text(Player author, Player peer, String input, UUID reply) {
@@ -866,8 +829,12 @@ final class ChatService implements ExpertChatApi, Listener {
     }
 
     private CompletableFuture<UUID> publish(Plan plan) {
+        return publish(plan, this::deliver);
+    }
+
+    private CompletableFuture<UUID> publish(Plan plan, Function<Plan, Set<UUID>> delivery) {
         return plan == null ? CompletableFuture.completedFuture(null)
-                : storage.savePending(plan.message, plan.card).thenCompose(id -> main(() -> deliver(plan)))
+                : storage.savePending(plan.message, plan.card).thenCompose(id -> main(() -> delivery.apply(plan)))
                         .thenCompose(viewers -> completeDelivery(plan, viewers));
     }
 
@@ -909,11 +876,11 @@ final class ChatService implements ExpertChatApi, Listener {
         }));
     }
 
-    private CompletableFuture<UUID> save(Plan plan, Set<UUID> viewers) {
-        return storage.save(plan.message, viewers, plan.card);
+    private Set<UUID> deliver(Plan plan) {
+        return deliver(plan, true, true);
     }
 
-    private Set<UUID> deliver(Plan plan) {
+    private Set<UUID> deliver(Plan plan, boolean useBridgeNotice, boolean echoConsole) {
         Set<UUID> delivered = new HashSet<>();
         Route currentRoute = plan.author == null ? null : bridgeRoute(plan.author, plan.route.destination);
         Channel systemChannel = plan.author == null ? channel(plan.route.destination) : null;
@@ -923,13 +890,14 @@ final class ChatService implements ExpertChatApi, Listener {
         for (UUID id : plan.viewers) {
             Player viewer = Bukkit.getPlayer(id);
             if (viewer != null && current.contains(id) && canReadNow(viewer, plan.message, false)) {
-                if (plan.message.kind() == Content.CARD || !presentation.system(viewer, plan.message.id(), plan.rendered)) {
+                if (!useBridgeNotice || plan.message.kind() == Content.CARD
+                        || !presentation.system(viewer, plan.message.id(), plan.rendered)) {
                     viewer.sendMessage(plan.rendered);
                 }
                 delivered.add(id);
             }
         }
-        if (!plan.message.direct()) {
+        if (echoConsole && !plan.message.direct()) {
             Bukkit.getConsoleSender().sendMessage(plan.rendered);
         }
         afterDelivery(plan, delivered);

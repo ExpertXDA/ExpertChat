@@ -2,9 +2,11 @@
 
 [English](messenger.en.md) | [Русский](messenger.ru.md)
 
-Use ExpertChat 1.1 with ExpertBridge 4 on the server and a matching client mod. The messenger requires UI schema 33. Select ExpertChat in the ordinary chat screen or run `/expertchat`. A compatible older Bridge UI can open the history window. Ordinary Minecraft clients use chat and commands.
+The ExpertChat 1.2.2 messenger requires ExpertBridge 4 on the server and a matching client mod with UI schema 33. Select ExpertChat in the ordinary chat screen or run `/expertchat`. A compatible older Bridge UI can open the history window. Ordinary Minecraft clients use chat and commands.
 
 ## Send and find messages
+
+Select **Prefix mode** on the chat toolbar or run `/chat settings mode prefix`. Plain text is local and `!` sends one global message. The channel button switches between persistent local and global routing.
 
 - `[L]` identifies local messages and `[G]` identifies global messages. In the ordinary chat field, type `!hello` for one global message or `\!hello` to keep the punctuation in your selected channel. `/chat channel <id>` changes the persistent channel. Admins edit badges and templates in `formats.yml`.
 - In the messenger, your messages use bubbles on the right and other players' messages appear on the left. Use the conversation list to switch channels and direct conversations. Search filters the selected history. A message menu offers actions based on your permissions.
@@ -19,6 +21,8 @@ Use **Calls** or `/call panel` to open the [call panel](calls.en.md). Supported 
 
 ## Server integration
 
-Minecraft chat keeps the Paper chat event and renderer path. On supported clients Bridge decorates signed messages using the original exact signature. The original message stays on the Minecraft path. Commands and the messenger use server messages, with Bridge notices when available and a normal chat fallback. Draft deduplication uses the player, session and request ID. The server rechecks conversation permissions on submission and the attachment grant on each authorized fetch.
+ExpertChat receives ordinary chat after Bukkit and Paper's asynchronous listeners. It respects event cancellation, limits delivery to the event's audience and sends formatted lines as Minecraft system messages. These lines appear in ExpertChat history and can be reported with `/chat report`. Commands and the messenger can use Bridge notices. Draft deduplication uses the player, session and request ID. The server rechecks conversation permissions on submission and the attachment grant on each authorized fetch.
 
 See the [server API](API.md) for recipient and visibility providers.
+
+To let ExpertChat format public chat with CMI installed, disable `Chat.ModifyChatFormat.Enabled` and `Chat.ModifyChatFormat.ClickHoverMessages` in `plugins/CMI/Settings/Chat.yml`, then restart the server. [CMI compatibility report](https://github.com/Zrips/CMI/issues/10349).

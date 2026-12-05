@@ -42,8 +42,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     static boolean compatible(Plugin candidate) {
         if (candidate == null || !candidate.isEnabled()) return false;
         String version = candidate.getPluginMeta().getVersion();
-        if (version.equals("3.0.0") || version.equals("4.0.0")
-                || version.matches("4\\.0\\.0-dev\\.[0-9]{1,4}")) return true;
+        if (version.equals("3.0.0") || version.matches("4\\.0\\.[0-9]{1,4}(-dev\\.[0-9]{1,4})?")) return true;
         if (!version.matches("3\\.0\\.0-dev\\.[0-9]{1,4}")) return false;
         return Integer.parseInt(version.substring(version.lastIndexOf('.') + 1)) >= 38;
     }
@@ -77,13 +76,14 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
             }
 
             @Override public void toggle(Player player) {
-                var available = chat.channels(player).stream().filter(channel -> chat.bridgeRoute(player, channel.id()) != null)
-                        .map(ru.expertchat.api.ExpertChatApi.Channel::id).toList();
-                if (!available.isEmpty()) {
-                    int current = available.indexOf(chat.selected(player).id());
-                    chat.select(player, available.get((current + 1) % available.size()));
-                }
+                String local = chat.config().defaultChannel();
+                String global = chat.config().globalChannel();
+                chat.select(player, global.equals(chat.selected(player).id()) ? local : global);
             }
+
+            @Override public boolean isPrefixMode(Player player) { return chat.preferences(player).mode() == ChatModel.Mode.PREFIX; }
+
+            @Override public void prefixMode(Player player) { chat.setMode(player, ChatModel.Mode.PREFIX); }
 
             @Override public boolean open(Player player) { return messenger.open(player); }
 
@@ -170,10 +170,6 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
 
     @Override public boolean system(Player viewer, UUID delivery, Component rendered) {
         return surface.system(viewer.getUniqueId(), delivery, rendered);
-    }
-
-    @Override public void signed(Player viewer, UUID delivery, byte[] signature, Component annotation) {
-        surface.decorate(viewer.getUniqueId(), delivery, signature, annotation);
     }
 
     @Override public void changed(String destination, UUID message) {

@@ -237,7 +237,7 @@ final class ChatCommands implements TabExecutor {
     private void setting(Player player, String option, String value) {
         if (option.equals("mode")) {
             Mode mode = Mode.valueOf(value.toUpperCase(Locale.ROOT));
-            chat.putPreference(player, option, mode.name(), () -> tell(player, "setting", option, mode.name()));
+            chat.setMode(player, mode);
         } else if (SWITCHES.contains(option) && maySet(player, option) && Set.of("on", "off").contains(value)) {
             chat.putPreference(player, option, Boolean.toString(value.equals("on")), () -> tell(player, "setting", option, value));
         } else {
