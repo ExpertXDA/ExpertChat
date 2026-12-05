@@ -47,6 +47,7 @@ public final class CallService implements Listener, AutoCloseable {
     private final Map<UUID, Instant> lastInvite = new HashMap<>();
     private final Map<UUID, Recovery> recoveries = new HashMap<>();
     private final Set<UUID> retiredGroups = new HashSet<>();
+    private final CallAllocationLimiter allocations = new CallAllocationLimiter(CallSettings.DEFAULT);
     private CallSettings settings = CallSettings.DEFAULT;
     private boolean closed;
 
@@ -98,6 +99,7 @@ public final class CallService implements Listener, AutoCloseable {
             if (!Double.isFinite(radius) || radius < 1 || radius > 256)
                 throw new IllegalArgumentException("bridge-proximity-radius must be between 1 and 256");
             settings = CallSettings.read(yaml);
+            allocations.configure(settings);
             voice.video(yaml.getBoolean("bridge-video", true));
             voice.proximity(yaml.getBoolean("bridge-proximity", false) ? radius : 0);
             recheck();
@@ -158,7 +160,12 @@ public final class CallService implements Listener, AutoCloseable {
         if (!canStart(organizer)) {
             return;
         }
-        ActiveCall call = open(organizer.getUniqueId(), Kind.GROUP);
+        OpenAttempt attempt = open(organizer.getUniqueId(), Kind.GROUP);
+        if (attempt.throttled()) {
+            CALL_COOLDOWN.send(organizer);
+            return;
+        }
+        ActiveCall call = attempt.call();
         if (call == null || !join(call, organizer)) {
             if (call != null) {
                 finish(call, Outcome.FAILED);
@@ -205,7 +212,14 @@ public final class CallService implements Listener, AutoCloseable {
             broadcastForMember(call, JOINED, target.getUniqueId());
             return;
         }
-        ActiveCall call = open(invitation.inviter, Kind.PERSONAL);
+        OpenAttempt attempt = open(invitation.inviter, Kind.PERSONAL);
+        if (attempt.throttled()) {
+            record(invitation, Outcome.FAILED);
+            CALL_COOLDOWN.send(inviter);
+            CALL_COOLDOWN.send(target);
+            return;
+        }
+        ActiveCall call = attempt.call();
         if (call == null || !join(call, inviter) || !join(call, target)) {
             if (call != null) {
                 finish(call, Outcome.FAILED);
@@ -456,18 +470,21 @@ public final class CallService implements Listener, AutoCloseable {
         }
     }
 
-    private ActiveCall open(UUID organizer, Kind kind) {
+    private OpenAttempt open(UUID organizer, Kind kind) {
+        if (!allocations.tryAcquire(organizer)) {
+            return new OpenAttempt(null, true);
+        }
         try {
             UUID group = voice.openGroup();
             if (group == null) {
-                return null;
+                return new OpenAttempt(null, false);
             }
             ActiveCall call = new ActiveCall(organizer, kind, group);
             calls.put(call.id, call);
-            return call;
+            return new OpenAttempt(call, false);
         } catch (RuntimeException error) {
             plugin.getLogger().log(Level.WARNING, "Could not open a voice group", error);
-            return null;
+            return new OpenAttempt(null, false);
         }
     }
 
@@ -616,6 +633,7 @@ public final class CallService implements Listener, AutoCloseable {
             return;
         }
         voice.tick(player -> !policy.proximityMuted(player));
+        allocations.trim();
         if (calls.isEmpty() && byInvitee.isEmpty() && recoveries.isEmpty() && retiredGroups.isEmpty() && lastInvite.isEmpty()) {
             return;
         }
@@ -767,5 +785,8 @@ public final class CallService implements Listener, AutoCloseable {
     }
 
     private record Recovery(UUID callGroup, UUID previousGroup, boolean reconnect, Instant expires) {
+    }
+
+    private record OpenAttempt(ActiveCall call, boolean throttled) {
     }
 }

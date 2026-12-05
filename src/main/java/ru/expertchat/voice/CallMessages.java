@@ -21,6 +21,8 @@ enum CallMessages {
     TARGET_BUSY("That player is busy.", "Этот игрок занят."),
     TARGET_UNAVAILABLE("This player is unavailable for calls.", "Этот игрок сейчас недоступен для звонка."),
     COOLDOWN("Wait before sending another invitation.", "Подожди немного перед следующим приглашением."),
+    CALL_COOLDOWN("Calls are starting too quickly. Wait before starting another call.",
+            "Звонки начинаются слишком часто. Подожди перед следующим звонком."),
     INCOMING_PERSONAL("Incoming call", "Входящий звонок"),
     INCOMING_GROUP("Group call invitation", "Приглашение в групповой звонок"),
     PERSONAL_INVITATION("%s is calling you. ", "%s звонит тебе. "),

@@ -20,6 +20,13 @@ max-group-participants: 8
 # Minimum interval between invitations by the same player, in seconds (0–60).
 invite-cooldown-seconds: 2
 
+# Provider allocations use per-player and server-wide token buckets. Each successful or failed
+# allocation consumes one token; one token returns after each refill interval.
+player-allocation-capacity: 1 # 1–10
+player-allocation-refill-seconds: 10 # 1–3600
+global-allocation-capacity: 20 # 1–1000
+global-allocation-refill-seconds: 1 # 1–3600
+
 # Time to try restoring a previous voice group after disconnect, in seconds (0–300).
 restore-on-reconnect-seconds: 120
 
