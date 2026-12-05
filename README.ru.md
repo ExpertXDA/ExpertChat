@@ -1,4 +1,4 @@
-# ExpertChat 1.2.2
+# ExpertChat 1.2.4
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -7,7 +7,7 @@
 ## Установка
 
 1. Запусти Paper или Leaf **1.21.11** на **Java 21**.
-2. Положи `ExpertChat-1.2.2.jar` в `plugins/` и перезапусти сервер. Для сборки используй `./gradlew build` или `gradlew.bat build` на Windows и передай `-PexpertBridgeApi=<путь-к-API-JAR>`. Сборка проверяет SHA-256 SDK и кладёт JAR в `build/libs/`. [SDK для сборки ExpertChat 1.2.2](https://github.com/ExpertXDA/ExpertChat/releases/download/v1.2.2/expertbridge-api-4.0.0.jar).
+2. Положи `ExpertChat-1.2.4.jar` в `plugins/` и перезапусти сервер. Для сборки используй `./gradlew build` или `gradlew.bat build` на Windows и передай `-PexpertBridgeApi=<путь-к-API-JAR>`. Сборка проверяет SHA-256 SDK и кладёт JAR в `build/libs/`.
 3. Проверь `/expertchat diagnostics` и настройки в `plugins/ExpertChat/`. Плагин по умолчанию использует SQLite. Для PostgreSQL укажи `driver: postgresql` и параметры существующей базы в `storage.yml` до запуска.
 
 Клиентский мод ExpertChat не требуется. Для полного мессенджера поставь ExpertBridge на сервер и клиент. Окно использует UI schema 33. Игроки с обычным клиентом продолжают общаться через штатный чат. Подключение голосовых клиентов и резервный режим без Bridge описаны в [руководстве по звонкам](docs/calls.md).
@@ -56,6 +56,14 @@
 - С `expertchat.moderate` доступны `/expertchat mute <игрок> <ограничение> <срок> <причина>`, `/expertchat unmute <игрок> <ограничение>`, `/expertchat penalties <игрок>`, `/expertchat reports`, `/expertchat reportclose <uuid>` и `/expertchat stickers`. Для срока подходят `10s`, `5m`, `2h`, `7d`, `permanent`.
 - Доступные ограничения — `MUTE`, `IMAGE_MUTE`, `GIF_MUTE`, `VOICE_MUTE`, `STICKER_MUTE`, `MEDIA_MUTE`, `DM_MUTE`, `CALL_MUTE`, `CARD_MUTE`, `PROXIMITY_MUTE`, `MUSIC_MUTE`.
 - `expertchat.spy.local` и `expertchat.spy.social` открывают соответствующие режимы в `/chat settings`. Просмотры регистрируются в журнале. `expertchat.call.admin` открывает `/call admin`.
+
+## Панель обычного чата и вложения
+
+С ExpertBridge 4.0.2 мессенджер занимает почти весь экран. В поле сообщения доступны фото, GIF, голосовые и серверные стикеры. В обычном чате есть меню каналов с прокруткой, фото и голосовые. В режиме «По префиксу» отдельное вложение уходит в глобал. Для загрузки и предпросмотра файлов настрой HTTPS в `media.yml`.
+
+Установи `aliases.exclusive-private: true` в `config.yml`, чтобы явные команды лички Minecraft, CMI и Essentials тоже проходили через ExpertChat.
+
+Право `expertchat.moderation.bypass` обходит фильтры ссылок, слов и капса, антиспам, проверку повторов и медленный режим. Права каналов, муты и лимит длины сообщения действуют.
 
 ## Интеграции
 
