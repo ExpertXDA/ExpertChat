@@ -1,0 +1,2 @@
+src/main/resources/**/*.yml text eol=lf
+src/main/resources/META-INF/licenses/*.txt text eol=lf
