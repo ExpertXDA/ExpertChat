@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.expertchat'
-version = '1.1.0-dev.1'
+version = '1.2.0'
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -41,8 +41,8 @@ dependencyLocking {
 }
 
 def paperApi = 'io.papermc.paper:paper-api:1.21.11-R0.1-20260511.115010-91'
-def bridgeVersion = '4.0.0-dev.1'
-def bridgeApiSha256 = 'f8f4f2ab2db50d9538abb614780219df90f01877a949eef286699d3f17285580'
+def bridgeVersion = '4.0.0'
+def bridgeApiSha256 = 'a5c4c9ff08052e35de039c70348a84a673a61937c6afb437d3b801732c916a88'
 def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
 def bridgeApiFile = providers.gradleProperty('expertBridgeApi')
         .orElse(providers.environmentVariable('EXPERTBRIDGE_API_JAR'))

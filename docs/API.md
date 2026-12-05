@@ -4,7 +4,7 @@
 
 ```groovy
 dependencies {
-    compileOnly files('libs/ExpertChat-1.0.0.jar')
+    compileOnly files('libs/ExpertChat-1.2.0.jar')
 }
 ```
 

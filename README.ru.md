@@ -1,4 +1,4 @@
-# ExpertChat 1.1.0-dev.1
+# ExpertChat 1.2.0
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -7,7 +7,7 @@
 ## Установка
 
 1. Запусти Paper или Leaf **1.21.11** на **Java 21**.
-2. Положи `ExpertChat-1.1.0-dev.1.jar` в `plugins/` и перезапусти сервер. Для сборки из исходников используй `./gradlew build` или `gradlew.bat build` на Windows и передай `-PexpertBridgeApi=<путь-к-API-JAR>` или `-PexpertBridgeBundle=<путь-к-binary.zip>`. Сборка проверяет SHA-256 SDK ExpertBridge 4.0.0-dev.1. Результат будет в `build/libs/`.
+2. Положи `ExpertChat-1.2.0.jar` в `plugins/` и перезапусти сервер. Для сборки из исходников используй `./gradlew build` или `gradlew.bat build` на Windows и передай `-PexpertBridgeApi=<путь-к-API-JAR>` или `-PexpertBridgeBundle=<путь-к-binary.zip>`. Сборка проверяет SHA-256 SDK [ExpertBridge 4.0.0](https://github.com/ExpertXDA/ExpertBridge/releases/tag/v4.0.0). Результат будет в `build/libs/`.
 3. Проверь `/expertchat diagnostics` и настройки в `plugins/ExpertChat/`. Плагин по умолчанию использует SQLite. Для PostgreSQL укажи `driver: postgresql` и параметры существующей базы в `storage.yml` до запуска.
 
 Клиентский мод ExpertChat не требуется. Для полного мессенджера поставь ExpertBridge на сервер и клиент. Окно использует UI schema 33. Игроки с обычным клиентом продолжают общаться через штатный чат. Подключение голосовых клиентов и резервный режим без Bridge описаны в [руководстве по звонкам](docs/calls.md).
