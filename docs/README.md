@@ -8,5 +8,6 @@
 | Messenger and Minecraft chat | [Messenger](messenger.en.md) | [Мессенджер](messenger.ru.md) |
 | Calls and voice providers | [Calls](calls.en.md) | [Звонки](calls.md) |
 | Music discs | [Music discs](music-discs.en.md) | [Музыкальные пластинки](music-discs.ru.md) |
+| Bundled dependencies | [Notices](notices.en.md) | [Лицензии зависимостей](notices.ru.md) |
 
 [Server API](API.md) · [Media uploads](media.md) · [Historical verification](verification.md)
