@@ -119,6 +119,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     private final ActionHandle openBinding;
     private final BukkitTask accessCheck;
     private final Map<UUID, Window> windows = new LinkedHashMap<>();
+    private final HistoryLoadGate historyLoads = new HistoryLoadGate();
     private final List<Subscription> subscriptions;
 
     public Dev38Messenger(JavaPlugin plugin, Uis service, Uis.Owner owner, Backend backend, Dev38Media media) {
@@ -527,13 +528,41 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void load(Player player, Window window, String cursor, boolean before, int limit) {
-        if (!canRead(player, window) || window.loading) return;
-        window.loading = true;
+        if (!canRead(player, window) || !window.startLoad()) return;
+        UUID playerId = player.getUniqueId();
+        if (!historyLoads.acquire(playerId, window)) {
+            window.deferLoad();
+            return;
+        }
+        window.loadRequested = false;
         long generation = window.generation;
         int bounded = Math.clamp(limit, 1, PAGE_SIZE);
-        finish(backend.history(player, window.conversation, window.search, cursor, before, bounded), page -> {
-            if (!current(player, window) || generation != window.generation) return;
-            window.loading = false;
+        CompletionStage<Page> request;
+        try {
+            request = backend.history(player, window.conversation, window.search, cursor, before, bounded);
+        } catch (RuntimeException | LinkageError failure) {
+            historyLoads.release(playerId, window);
+            window.finishLoad(generation);
+            throw failure;
+        }
+        finish(request, page -> {
+            historyLoads.release(playerId, window);
+            boolean currentGeneration = window.finishLoad(generation);
+            if (!current(player, window)) {
+                Window latest = windows.get(playerId);
+                Player latestPlayer = Bukkit.getPlayer(playerId);
+                if (latest != null && latest.loadRequested && latestPlayer != null
+                        && MESSENGER.equals(latest.template) && canRead(latestPlayer, latest)) {
+                    load(latestPlayer, latest, "", true, PAGE_SIZE);
+                }
+                return;
+            }
+            if (!currentGeneration) {
+                if (MESSENGER.equals(window.template) && canRead(player, window)) {
+                    load(player, window, "", true, PAGE_SIZE);
+                }
+                return;
+            }
             window.loaded = true;
             if (!canRead(player, window)) {
                 closeWindow(player.getUniqueId(), window);
@@ -811,12 +840,11 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         }
     }
 
-    private static void resetPage(Window window) {
+    static void resetPage(Window window) {
         window.generation++;
         window.before = "";
         window.after = "";
         window.rows = List.of();
-        window.loading = false;
         window.loaded = false;
         window.tailFollow = true;
         window.visible = null;
@@ -864,6 +892,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         List<Row> rows = List.of();
         boolean loading;
         boolean loaded;
+        boolean loadRequested;
         boolean typing;
         boolean tailFollow = true;
         boolean renderScheduled;
@@ -883,5 +912,33 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         final Set<UUID> rowDirty = new java.util.HashSet<>();
 
         Window(String conversation) { this.conversation = conversation; }
+
+        boolean startLoad() {
+            if (loading) return false;
+            loading = true;
+            return true;
+        }
+
+        void deferLoad() {
+            loading = false;
+            loadRequested = true;
+        }
+
+        boolean finishLoad(long generation) {
+            loading = false;
+            return generation == this.generation;
+        }
+    }
+
+    static final class HistoryLoadGate {
+        private final Map<UUID, Window> active = new LinkedHashMap<>();
+
+        boolean acquire(UUID player, Window window) {
+            return active.putIfAbsent(player, window) == null;
+        }
+
+        void release(UUID player, Window window) {
+            active.remove(player, window);
+        }
     }
 }
