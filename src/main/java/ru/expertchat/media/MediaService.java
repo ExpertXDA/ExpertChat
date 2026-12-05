@@ -19,6 +19,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +51,7 @@ public final class MediaService implements AutoCloseable {
     private static final HexFormat HEX = HexFormat.of();
     private static final String TOKEN_PREFIX = "Bearer ";
     private static final long RATE_WINDOW_SECONDS = 60;
+    private static final int STICKER_CATALOG_PAGE_PACKS = 2;
 
     private final MediaSettings settings;
     private final Access access;
@@ -64,6 +66,7 @@ public final class MediaService implements AutoCloseable {
     private final Object ticketLock = new Object();
     private final Map<String, Ticket> tickets = new HashMap<>();
     private final Map<UUID, Rate> requests = new HashMap<>();
+    private final Set<UUID> stickerCatalogRequests = new HashSet<>();
     private final Map<UUID, Transfer> transfers = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UiScope, UiScope>> uiScopes = new ConcurrentHashMap<>();
     private final AtomicBoolean started = new AtomicBoolean();
@@ -286,7 +289,15 @@ public final class MediaService implements AutoCloseable {
     }
 
     public CompletableFuture<List<StickerPacks.Pack>> stickerCatalog(UUID viewer) {
-        return submit(() -> stickers.snapshot().stream().filter(pack -> allowed(() -> access.mayUseSticker(viewer, pack))).toList());
+        return stickerCatalog(viewer, 1).thenApply(StickerCatalogPage::packs);
+    }
+
+    public CompletableFuture<StickerCatalogPage> stickerCatalog(UUID viewer, int page) {
+        Objects.requireNonNull(viewer);
+        if (page < 1) return CompletableFuture.failedFuture(new IllegalArgumentException("Sticker catalog page must be positive"));
+        if (!available()) return CompletableFuture.failedFuture(new IllegalStateException("Media service unavailable"));
+        if (!beginStickerCatalog(viewer)) return CompletableFuture.completedFuture(StickerCatalogPage.rejected(page));
+        return submit(() -> stickerCatalogPage(viewer, page)).whenComplete((result, error) -> endStickerCatalog(viewer));
     }
 
     public CompletableFuture<Optional<Grant>> issueStickerPreview(UUID viewer, String packId, String stickerId) {
@@ -446,6 +457,31 @@ public final class MediaService implements AutoCloseable {
                 && stored.size() == current.size() && stored.width() == current.width() && stored.height() == current.height()
                 && stored.frames() == current.frames() && stored.durationMillis() == current.durationMillis()
                 && stored.sha256().equals(current.sha256());
+    }
+
+    private StickerCatalogPage stickerCatalogPage(UUID viewer, int page) {
+        long offset = (long) (page - 1) * STICKER_CATALOG_PAGE_PACKS;
+        StickerPacks.CatalogPage catalog = stickers.snapshot(offset, STICKER_CATALOG_PAGE_PACKS);
+        int pages = (catalog.totalPacks() + STICKER_CATALOG_PAGE_PACKS - 1) / STICKER_CATALOG_PAGE_PACKS;
+        List<StickerPacks.Pack> candidates = catalog.packs();
+        Set<String> permitted = allowedStickerPacks(viewer, candidates);
+        return new StickerCatalogPage(candidates.stream().filter(pack -> permitted.contains(pack.id())).toList(), page, pages, true);
+    }
+
+    private boolean beginStickerCatalog(UUID viewer) {
+        synchronized (ticketLock) {
+            Instant now = Instant.now();
+            trim(now);
+            if (closed.get() || stickerCatalogRequests.contains(viewer) || !admit(viewer, now)) return false;
+            stickerCatalogRequests.add(viewer);
+            return true;
+        }
+    }
+
+    private void endStickerCatalog(UUID viewer) {
+        synchronized (ticketLock) {
+            stickerCatalogRequests.remove(viewer);
+        }
     }
 
     private Instant expiry() {
@@ -744,6 +780,20 @@ public final class MediaService implements AutoCloseable {
         }
     }
 
+    private Set<String> allowedStickerPacks(UUID viewer, List<StickerPacks.Pack> packs) {
+        if (closed.get() || packs.isEmpty()) return Set.of();
+        try {
+            Set<String> permitted = access.mayUseStickerPacks(viewer, packs).toCompletableFuture().get(2, TimeUnit.SECONDS);
+            return permitted == null ? Set.of() : Set.copyOf(permitted);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return Set.of();
+        } catch (Exception ex) {
+            logger.log(Level.FINE, "ExpertChat sticker catalog access check rejected", ex);
+            return Set.of();
+        }
+    }
+
     private <T> CompletableFuture<T> submit(IoTask<T> action) {
         return submit(true, action);
     }
@@ -767,6 +817,7 @@ public final class MediaService implements AutoCloseable {
         synchronized (ticketLock) {
             tickets.clear();
             requests.clear();
+            stickerCatalogRequests.clear();
             transfers.values().forEach(transfer -> transfer.cancelled().set(true));
         }
         var listener = http;
@@ -814,6 +865,17 @@ public final class MediaService implements AutoCloseable {
 
     public record Delivery(MediaAttachment attachment, Grant grant) { }
 
+    public record StickerCatalogPage(List<StickerPacks.Pack> packs, int page, int pages, boolean admitted) {
+        public StickerCatalogPage {
+            packs = List.copyOf(packs);
+            if (page < 1 || pages < 0) throw new IllegalArgumentException("Invalid sticker catalog page");
+        }
+
+        private static StickerCatalogPage rejected(int page) {
+            return new StickerCatalogPage(List.of(), page, 0, false);
+        }
+    }
+
     /** Callbacks are invoked on media workers. Complete after any required Bukkit work on the correct scheduler. */
     public interface Access {
         CompletionStage<Boolean> mayUpload(UUID player, MediaKind kind);
@@ -825,6 +887,18 @@ public final class MediaService implements AutoCloseable {
 
         default CompletionStage<Boolean> mayUseSticker(UUID player, StickerPacks.Pack pack) {
             return CompletableFuture.completedFuture(pack.permission().isEmpty());
+        }
+
+        default CompletionStage<Set<String>> mayUseStickerPacks(UUID player, List<StickerPacks.Pack> packs) {
+            List<CompletableFuture<Boolean>> checks = packs.stream()
+                    .map(pack -> mayUseSticker(player, pack).toCompletableFuture()).toList();
+            return CompletableFuture.allOf(checks.toArray(CompletableFuture[]::new)).thenApply(ignored -> {
+                Set<String> permitted = new HashSet<>();
+                for (int index = 0; index < packs.size(); index++) {
+                    if (Boolean.TRUE.equals(checks.get(index).join())) permitted.add(packs.get(index).id());
+                }
+                return Set.copyOf(permitted);
+            });
         }
     }
 

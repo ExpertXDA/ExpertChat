@@ -142,14 +142,16 @@ public final class StickerPacks {
 
     public List<Pack> snapshot() {
         var excluded = blocked;
-        return packs.values().stream().filter(pack -> available(pack, excluded))
-                .map(pack -> new Pack(pack.id(), pack.name(), pack.author(), pack.cover(), pack.category(), pack.version(),
-                        pack.permission(), pack.owner(), pack.stickers().stream()
-                        .filter(sticker -> !excluded.contains(pack.id() + "/" + sticker.id())).toList()))
-                .map(pack -> pack.stickers().stream().anyMatch(sticker -> sticker.id().equals(pack.cover())) ? pack
-                        : new Pack(pack.id(), pack.name(), pack.author(), pack.stickers().getFirst().id(), pack.category(),
-                        pack.version(), pack.permission(), pack.owner(), pack.stickers()))
-                .toList();
+        return packs.values().stream().filter(pack -> available(pack, excluded)).map(pack -> snapshot(pack, excluded)).toList();
+    }
+
+    CatalogPage snapshot(long offset, int limit) {
+        if (offset < 0 || limit < 1) throw new IllegalArgumentException("Invalid sticker catalog page");
+        var catalog = packs;
+        var excluded = blocked;
+        List<Pack> page = catalog.values().stream().skip(offset).limit(limit)
+                .filter(pack -> available(pack, excluded)).map(pack -> snapshot(pack, excluded)).toList();
+        return new CatalogPage(page, catalog.size());
     }
 
     public synchronized Optional<Pack> pack(String packId) {
@@ -280,6 +282,15 @@ public final class StickerPacks {
                 .anyMatch(sticker -> !excluded.contains(pack.id() + "/" + sticker.id()));
     }
 
+    private static Pack snapshot(Pack pack, Set<String> excluded) {
+        Pack visible = new Pack(pack.id(), pack.name(), pack.author(), pack.cover(), pack.category(), pack.version(),
+                pack.permission(), pack.owner(), pack.stickers().stream()
+                .filter(sticker -> !excluded.contains(pack.id() + "/" + sticker.id())).toList());
+        return visible.stickers().stream().anyMatch(sticker -> sticker.id().equals(visible.cover())) ? visible
+                : new Pack(visible.id(), visible.name(), visible.author(), visible.stickers().getFirst().id(), visible.category(),
+                visible.version(), visible.permission(), visible.owner(), visible.stickers());
+    }
+
     private static YamlConfiguration yaml(Path file, long limit) throws IOException {
         if (Files.size(file) > limit) throw new IOException("Sticker metadata file exceeds quota");
         YamlConfiguration yaml = new YamlConfiguration();
@@ -319,6 +330,12 @@ public final class StickerPacks {
     }
 
     public record Sticker(String id, String name, MediaAttachment media) { }
+
+    record CatalogPage(List<Pack> packs, int totalPacks) {
+        CatalogPage {
+            packs = List.copyOf(packs);
+        }
+    }
 
     public record Pack(String id, String name, String author, String cover, String category, String version,
                        String permission, UUID owner, List<Sticker> stickers) {

@@ -418,14 +418,31 @@ final class ChatCommands implements TabExecutor {
                         "Installed · " + profile.installed() + "\nFavorites · " + profile.favorites() + "\nRecent · " + profile.recent())),
                         () -> tell(player, "unavailable"));
             } else {
-                chat.finish(media.stickerCatalog(owner), packs -> {
-                    if (packs.isEmpty()) {
+                if (args.length > 2) throw new IllegalArgumentException("/chat stickers [page]");
+                int requestedPage = args.length == 2 ? Integer.parseInt(args[1]) : 1;
+                if (requestedPage < 1) throw new IllegalArgumentException("/chat stickers [page]");
+                chat.finish(media.stickerCatalog(owner, requestedPage), catalog -> {
+                    if (!catalog.admitted()) {
+                        tell(player, "unavailable");
+                        return;
+                    }
+                    if (catalog.packs().isEmpty()) {
                         tell(player, "not-found");
                     }
-                    packs.forEach(pack -> {
+                    catalog.packs().forEach(pack -> {
                         player.sendMessage(Component.text(pack.name() + " · " + pack.author() + " · " + pack.category(), NamedTextColor.LIGHT_PURPLE));
                         pack.stickers().forEach(sticker -> player.sendMessage(action(sticker.name(), "/chat sticker " + pack.id() + " " + sticker.id())));
                     });
+                    if (catalog.pages() > 1 && catalog.page() <= catalog.pages()) {
+                        Component navigation = Component.text("Page " + catalog.page() + "/" + catalog.pages(), NamedTextColor.GRAY);
+                        if (catalog.page() > 1) {
+                            navigation = navigation.append(Component.space()).append(action("Previous", "/chat stickers " + (catalog.page() - 1)));
+                        }
+                        if (catalog.page() < catalog.pages()) {
+                            navigation = navigation.append(Component.space()).append(action("Next", "/chat stickers " + (catalog.page() + 1)));
+                        }
+                        player.sendMessage(navigation);
+                    }
                 }, () -> tell(player, "unavailable"));
             }
         }

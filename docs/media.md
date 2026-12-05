@@ -53,7 +53,7 @@ curl --silent --show-error --fail \
 
 | Команда | Действие |
 |---|---|
-| `/chat stickers` | Посмотреть доступные наборы и кликабельные названия стикеров |
+| `/chat stickers [страница]` | Посмотреть страницу доступных наборов и кликабельные названия стикеров |
 | `/chat sticker expert sparkle Привет` | Отправить «Искру» с подписью в текущий канал |
 | `/chat stickers add expert` и `/chat stickers remove expert` | Управлять установленными наборами |
 | `/chat stickers favorite expert sparkle` и `/chat stickers unfavorite expert sparkle` | Управлять избранным |

@@ -27,6 +27,7 @@ import ru.expertchat.voice.CallService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -275,9 +276,22 @@ public final class ExpertChatPlugin extends JavaPlugin {
             @Override public CompletionStage<Boolean> mayUseSticker(UUID player, StickerPacks.Pack pack) {
                 return chat.main(() -> {
                     Player viewer = Bukkit.getPlayer(player);
-                    return viewer != null && chat.loaded(viewer) && viewer.hasPermission("expertchat.use")
-                            && (pack.permission().isEmpty() || viewer.hasPermission(pack.permission()));
+                    return mayUseSticker(viewer, pack);
                 });
+            }
+
+            @Override public CompletionStage<Set<String>> mayUseStickerPacks(UUID player, List<StickerPacks.Pack> packs) {
+                return chat.main(() -> {
+                    Player viewer = Bukkit.getPlayer(player);
+                    if (viewer == null || !chat.loaded(viewer) || !viewer.hasPermission("expertchat.use")) return Set.of();
+                    return packs.stream().filter(pack -> mayUseSticker(viewer, pack)).map(StickerPacks.Pack::id)
+                            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                });
+            }
+
+            private boolean mayUseSticker(Player viewer, StickerPacks.Pack pack) {
+                return viewer != null && chat.loaded(viewer) && viewer.hasPermission("expertchat.use")
+                        && (pack.permission().isEmpty() || viewer.hasPermission(pack.permission()));
             }
         };
     }
