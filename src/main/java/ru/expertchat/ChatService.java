@@ -786,9 +786,9 @@ final class ChatService implements ExpertChatApi, Listener {
         draftWrites.put(key, result);
         UUID mediaId = attachments.isEmpty() ? null : attachments.getFirst();
         MediaService.UiScope scope = new MediaService.UiScope(sessionId, wireScope);
-        storage.draftReceipt(key).thenCompose(existing -> {
+        storage.draft(key).thenCompose(existing -> {
             if (existing != null) {
-                return CompletableFuture.completedFuture(existing);
+                return existing.pending() ? resumeDraft(author, existing) : CompletableFuture.completedFuture(existing.message().id());
             }
             return main(() -> submitNewDraft(author, destination, text, reply, mediaId, scope, key, media)).thenCompose(stage -> stage);
         }).whenComplete((id, error) -> {
@@ -859,7 +859,7 @@ final class ChatService implements ExpertChatApi, Listener {
         }
         return storage.saveDraft(key, plan.message, plan.card).thenCompose(saved -> {
             if (!saved.created()) {
-                return CompletableFuture.completedFuture(saved.message());
+                return resumeDraft(plan.author, key);
             }
             return main(() -> deliver(plan)).thenCompose(viewers -> completeDelivery(plan, viewers));
         });
@@ -867,8 +867,31 @@ final class ChatService implements ExpertChatApi, Listener {
 
     private CompletableFuture<UUID> publish(Plan plan) {
         return plan == null ? CompletableFuture.completedFuture(null)
-                : save(plan, Set.of()).thenCompose(id -> main(() -> deliver(plan)))
+                : storage.savePending(plan.message, plan.card).thenCompose(id -> main(() -> deliver(plan)))
                         .thenCompose(viewers -> completeDelivery(plan, viewers));
+    }
+
+    private CompletableFuture<UUID> resumeDraft(Player author, ChatStorage.DraftKey key) {
+        return storage.draft(key).thenCompose(existing -> existing == null ? CompletableFuture.completedFuture(null)
+                : existing.pending() ? resumeDraft(author, existing) : CompletableFuture.completedFuture(existing.message().id()));
+    }
+
+    private CompletableFuture<UUID> resumeDraft(Player author, ChatStorage.DraftState existing) {
+        return main(() -> resumePlan(author, existing.message())).thenCompose(plan -> plan == null
+                ? CompletableFuture.completedFuture(null)
+                : main(() -> deliver(plan)).thenCompose(viewers -> completeDelivery(plan, viewers)));
+    }
+
+    private Plan resumePlan(Player author, Message message) {
+        if (!author.isOnline() || !author.getUniqueId().equals(message.author())) {
+            return null;
+        }
+        Route route = bridgeRoute(author, message.destination());
+        if (route == null || !canReadDestination(author, message.destination())) {
+            return null;
+        }
+        return new Plan(message, null, receivers(author, route),
+                formatting.template(config, route.channel, author, route.peer, formatProviders, message.body()), author, route);
     }
 
     private CompletableFuture<UUID> completeDelivery(Plan plan, Set<UUID> viewers) {

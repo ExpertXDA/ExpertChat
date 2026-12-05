@@ -29,9 +29,9 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -44,7 +44,7 @@ final class ChatStorage implements AutoCloseable {
     private static final GsonComponentSerializer JSON = GsonComponentSerializer.gson();
     private static final String MESSAGE_COLUMNS = "m.id,m.destination,m.author,m.author_name,m.peer,m.world,m.kind,m.text,m.body,m.created,m.reply,m.attachment,m.edited,m.deleted,m.pinned";
     private final ThreadPoolExecutor executor;
-    private final Semaphore queueSlots;
+    private final Semaphore normalSlots;
     private final Logger logger;
     private final Setup setup;
     private final AtomicBoolean closing = new AtomicBoolean();
@@ -87,6 +87,7 @@ final class ChatStorage implements AutoCloseable {
     record Cursor(long created, UUID id) {}
     record DraftKey(UUID player, UUID session, long request) {}
     record DraftWrite(UUID message, boolean created) {}
+    record DraftState(Message message, boolean pending) {}
     record DirectPeer(UUID player, String name) {}
 
     final class SaveReservation {
@@ -104,7 +105,7 @@ final class ChatStorage implements AutoCloseable {
 
         void cancel() {
             if (used.compareAndSet(false, true)) {
-                queueSlots.release();
+                normalSlots.release();
             }
         }
     }
@@ -112,8 +113,8 @@ final class ChatStorage implements AutoCloseable {
     ChatStorage(Setup setup, Logger logger) {
         this.setup = setup;
         this.logger = logger;
-        queueSlots = new Semaphore(setup.queue);
-        executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(setup.queue), work -> {
+        normalSlots = new Semaphore(setup.queue + 1);
+        executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), work -> {
             Thread thread = new Thread(work, "ExpertChat-SQL");
             thread.setDaemon(true);
             return thread;
@@ -143,6 +144,7 @@ final class ChatStorage implements AutoCloseable {
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_message_created ON ec_message(created)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audience (message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,viewer TEXT NOT NULL,PRIMARY KEY(message,viewer))");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_draft_receipt (player TEXT NOT NULL,session TEXT NOT NULL,request_id BIGINT NOT NULL,message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,PRIMARY KEY(player,session,request_id))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_pending_publication (message TEXT PRIMARY KEY REFERENCES ec_message(id) ON DELETE CASCADE)");
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_audience_viewer ON ec_audience(viewer,message)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_pref (player TEXT NOT NULL,setting TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(player,setting))");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_ignore (player TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(player,target))");
@@ -167,11 +169,11 @@ final class ChatStorage implements AutoCloseable {
     int queued() { return executor.getQueue().size(); }
 
     SaveReservation reserveSave() {
-        if (!ready || !queueSlots.tryAcquire()) {
+        if (!ready || !normalSlots.tryAcquire()) {
             return null;
         }
         if (!ready) {
-            queueSlots.release();
+            normalSlots.release();
             return null;
         }
         return new SaveReservation();
@@ -226,6 +228,14 @@ final class ChatStorage implements AutoCloseable {
         }));
     }
 
+    CompletableFuture<UUID> savePending(Message message, Card card) {
+        return submit(() -> transaction(() -> {
+            insertMessage(message, Set.of(), card);
+            markPending(message.id());
+            return message.id();
+        }));
+    }
+
     private void insertMessage(Message message, Set<UUID> viewers, Card card) throws SQLException {
         update("INSERT INTO ec_message(id,destination,author,author_name,peer,world,kind,text,search_text,body,created,reply,attachment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 message.id(), message.destination(), message.author(), message.authorName(), message.peer(), message.world(),
@@ -239,6 +249,19 @@ final class ChatStorage implements AutoCloseable {
 
     CompletableFuture<UUID> draftReceipt(DraftKey key) {
         return submit(() -> draftReceiptNow(key));
+    }
+
+    CompletableFuture<DraftState> draft(DraftKey key) {
+        return submit(() -> {
+            String query = "SELECT " + MESSAGE_COLUMNS + ",CASE WHEN p.message IS NULL THEN 0 ELSE 1 END"
+                    + " FROM ec_draft_receipt r JOIN ec_message m ON m.id=r.message"
+                    + " LEFT JOIN ec_pending_publication p ON p.message=m.id"
+                    + " WHERE r.player=? AND r.session=? AND r.request_id=?";
+            try (PreparedStatement sql = sql(query, key.player, key.session, key.request);
+                 ResultSet rows = sql.executeQuery()) {
+                return rows.next() ? new DraftState(message(rows), rows.getInt(16) != 0) : null;
+            }
+        });
     }
 
     private UUID draftReceiptNow(DraftKey key) throws SQLException {
@@ -255,6 +278,7 @@ final class ChatStorage implements AutoCloseable {
                 return new DraftWrite(existing, false);
             }
             insertMessage(message, Set.of(key.player), card);
+            markPending(message.id());
             int accepted = update("INSERT INTO ec_draft_receipt(player,session,request_id,message) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                     key.player, key.session, key.request, message.id());
             if (accepted == 0) {
@@ -266,10 +290,20 @@ final class ChatStorage implements AutoCloseable {
     }
 
     CompletableFuture<UUID> recordAudience(UUID message, Set<UUID> viewers) {
-        return submit(() -> transaction(() -> {
+        return submitReliable(() -> transaction(() -> {
             addAudience(message, viewers);
+            update("DELETE FROM ec_pending_publication WHERE message=?", message);
             return message;
         }));
+    }
+
+    CompletableFuture<Boolean> publicationPending(UUID message) {
+        return submit(() -> {
+            try (PreparedStatement sql = sql("SELECT 1 FROM ec_pending_publication WHERE message=?", message);
+                 ResultSet rows = sql.executeQuery()) {
+                return rows.next();
+            }
+        });
     }
 
     CompletableFuture<Set<UUID>> audience(UUID message) {
@@ -295,6 +329,10 @@ final class ChatStorage implements AutoCloseable {
             }
             sql.executeBatch();
         }
+    }
+
+    private void markPending(UUID message) throws SQLException {
+        update("INSERT INTO ec_pending_publication(message) VALUES(?)", message);
     }
 
     private void migrateSearchText() throws SQLException {
@@ -570,7 +608,7 @@ final class ChatStorage implements AutoCloseable {
     }
 
     private <T> CompletableFuture<T> submit(Callable<T> work) {
-        if (!queueSlots.tryAcquire()) {
+        if (!normalSlots.tryAcquire()) {
             return CompletableFuture.failedFuture(new RejectedExecutionException("ExpertChat storage queue is full"));
         }
         return submitReserved(work);
@@ -580,15 +618,50 @@ final class ChatStorage implements AutoCloseable {
         CompletableFuture<T> future = new CompletableFuture<>();
         try {
             executor.execute(() -> {
-                queueSlots.release();
                 try {
                     future.complete(work.call());
                 } catch (Exception | LinkageError failure) {
                     future.completeExceptionally(failure);
+                } finally {
+                    normalSlots.release();
                 }
             });
         } catch (RejectedExecutionException failure) {
-            queueSlots.release();
+            normalSlots.release();
+            future.completeExceptionally(failure);
+        }
+        return future;
+    }
+
+    private <T> CompletableFuture<T> submitReliable(Callable<T> work) {
+        CompletableFuture<T> future = new CompletableFuture<>();
+        try {
+            executor.execute(() -> {
+                int attempts = 0;
+                while (true) {
+                    try {
+                        future.complete(work.call());
+                        return;
+                    } catch (Exception | LinkageError failure) {
+                        attempts++;
+                        if (closing.get()) {
+                            future.completeExceptionally(failure);
+                            return;
+                        }
+                        if (attempts == 1 || attempts % 60 == 0) {
+                            logger.log(Level.WARNING, "Could not finalize ExpertChat message audience; retrying", failure);
+                        }
+                        try {
+                            Thread.sleep(1000);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            future.completeExceptionally(interrupted);
+                            return;
+                        }
+                    }
+                }
+            });
+        } catch (RejectedExecutionException failure) {
             future.completeExceptionally(failure);
         }
         return future;
