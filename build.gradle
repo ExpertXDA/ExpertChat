@@ -26,10 +26,21 @@ repositories {
 }
 
 configurations {
-    bundled
+    bundled {
+        canBeConsumed = false
+    }
     implementation.extendsFrom bundled
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+    // Gradle locks the unique Maven snapshot under its moving SNAPSHOT coordinate.
+    // The timestamped Paper version and verification metadata pin it instead.
+    ignoredDependencies.add('io.papermc.paper:paper-api')
+}
+
+def paperApi = 'io.papermc.paper:paper-api:1.21.11-R0.1-20260511.115010-91'
 def bridgeVersion = '4.0.0-dev.1'
 def bridgeApiSha256 = 'f8f4f2ab2db50d9538abb614780219df90f01877a949eef286699d3f17285580'
 def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
@@ -69,14 +80,14 @@ def prepareBridgeApi = tasks.register('prepareBridgeApi') {
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    compileOnly paperApi
     compileOnly 'net.luckperms:api:5.5'
     compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.27'
     compileOnly files(verifiedBridgeApi).builtBy(prepareBridgeApi)
     bundled('org.xerial:sqlite-jdbc:3.51.1.0') { transitive = false }
     bundled('org.postgresql:postgresql:42.7.11') { transitive = false }
     bundled 'com.twelvemonkeys.imageio:imageio-webp:3.15.3'
-    testImplementation 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    testImplementation paperApi
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
