@@ -198,7 +198,7 @@ public final class CallPanel implements AutoCloseable {
         if (showVideo) bodyHeight = Math.min(bodyHeight, 58);
         int height = bodyHeight + 44 + (showVideo ? 96 : 0);
         var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
-                .text(word(player, "Звонки", "Calls")).tooltip(window.picker ? COMPACT_WINDOW : "bridge.window/flat/1")
+                .text(word(player, "Звонки", "Calls")).tooltip(COMPACT_WINDOW)
                 .presentation(messenger.presentation(player));
         var headline = room.id() == null
                 ? window.picker ? word(player, "Кому позвонить", "Choose a player")
@@ -254,7 +254,9 @@ public final class CallPanel implements AutoCloseable {
         }
         var controls = UiNodes.node("call-controls", ROW).at(8, height - 19).size(WIDTH - 16, 16);
         if (window.picker) controls.add(button("back", word(player, "Назад", "Back"), 64));
-        else if (room.invited()) controls.add(button("accept", word(player, "Принять", "Accept"), 90),
+        else if (room.invited()) controls.add(
+                UiNodes.node("accept", BUTTON).size(90, 15).buttonState(true)
+                        .text(word(player, "Принять", "Accept")).action(action("accept")).build(),
                 button("decline", word(player, "Отклонить", "Decline"), 90));
         else {
             if (room.group() && room.organizer()) controls.add(button("invite", word(player, "Пригласить", "Invite"), 69));

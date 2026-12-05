@@ -90,7 +90,7 @@ final class MusicPlayerPanel implements AutoCloseable {
 
     private UiDocument document(Player player, MusicDiscs.View view) {
         int queueHeight = view.queue().isEmpty() ? 0 : 13 + Math.min(view.queue().size(), 3) * 15;
-        var root = UiNodes.node("music-root", PANEL).size(WIDTH, 76 + queueHeight).tooltip("bridge.window/flat/1")
+        var root = UiNodes.node("music-root", PANEL).size(WIDTH, 76 + queueHeight).tooltip("bridge.window/flat/compact/1")
                 .text(word(player, "Проигрыватель", "Jukebox")).presentation(presentation.apply(player));
         long length = Math.max(1, (view.track().frames() + 49) / 50);
         var fraction = Math.clamp((double) view.seconds() / length, 0, 1);
@@ -99,7 +99,9 @@ final class MusicPlayerPanel implements AutoCloseable {
                 label("artist", view.track().artist(), 43, 21, WIDTH - 51),
                 UiNodes.node("progress", PROGRESS).at(8, 41).size(WIDTH - 80, 5).text(Double.toString(fraction)).build(),
                 label("time", time(view.seconds()) + " / " + time(length), WIDTH - 67, 38, 59),
-                button("pause", view.paused() ? word(player, "Играть", "Resume") : word(player, "Пауза", "Pause"), 8, 53, 53));
+                UiNodes.node("pause", BUTTON).at(8, 53).size(53, 15).buttonState(true)
+                        .text(view.paused() ? word(player, "Играть", "Resume") : word(player, "Пауза", "Pause"))
+                        .action(action("pause")).build());
         if (view.manage()) {
             root.add(button("volume-down", "−", 66, 53, 14), label("volume", view.volume() + "%", 83, 55, 28),
                     button("volume-up", "+", 112, 53, 14),
