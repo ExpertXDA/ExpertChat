@@ -297,15 +297,6 @@ final class ChatStorage implements AutoCloseable {
         }));
     }
 
-    CompletableFuture<Boolean> publicationPending(UUID message) {
-        return submit(() -> {
-            try (PreparedStatement sql = sql("SELECT 1 FROM ec_pending_publication WHERE message=?", message);
-                 ResultSet rows = sql.executeQuery()) {
-                return rows.next();
-            }
-        });
-    }
-
     CompletableFuture<Set<UUID>> audience(UUID message) {
         return submit(() -> {
             Set<UUID> result = new HashSet<>();
@@ -672,7 +663,6 @@ final class ChatStorage implements AutoCloseable {
             return closed;
         }
         ready = false;
-        // Reserve the last operation even when the bounded user work queue is full.
         executor.shutdown();
         Thread drain = new Thread(() -> {
             try {

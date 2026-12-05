@@ -10,4 +10,4 @@
 | Music discs | [Music discs](music-discs.en.md) | [Музыкальные пластинки](music-discs.ru.md) |
 | Bundled dependencies | [Notices](notices.en.md) | [Лицензии зависимостей](notices.ru.md) |
 
-[Server API](API.md) · [Media uploads](media.md) · [Historical verification](verification.md)
+[Server API](API.md) · [Media uploads](media.md)
