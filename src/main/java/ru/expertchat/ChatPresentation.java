@@ -15,4 +15,5 @@ interface ChatPresentation {
     default void attachment(Player viewer, UUID message, UUID attachment) {}
     default boolean item(Player viewer, UUID delivery, Component rendered, String item) { return false; }
     default void selected(Player player) {}
+    default void channelsChanged() {}
 }

@@ -43,7 +43,8 @@ import java.util.function.Consumer;
 final class ChatCommands implements TabExecutor, Listener {
     private static final List<String> COMMANDS = List.of("expertchat", "chat", "ecmsg", "ecreply", "ecignore", "showitem", "showinv", "showender");
     private static final List<String> PLAY = List.of("local", "global", "toggle", "channel", "settings", "history", "send",
-            "answer", "edit", "delete", "react", "pin", "report", "sticker", "stickers", "attachment");
+            "answer", "edit", "delete", "react", "pin", "report", "sticker", "stickers", "attachment", "space");
+    private static final List<String> SPACE_ACTIONS = List.of("create", "group", "invite", "accept", "decline", "leave", "rename", "kick", "moderator", "transfer", "delete");
     private static final Set<String> SWITCHES = Set.of("mentions", "notifications", "calls", "groupcalls", "localspy", "socialspy");
     private static final Set<String> REACTIONS = Set.of("👍", "👎", "❤️", "😂", "🎉", "🔥", "😮", "😢", "+1", "-1");
     private final ExpertChatPlugin plugin;
@@ -215,6 +216,7 @@ final class ChatCommands implements TabExecutor, Listener {
                 require(args, 2, "/chat channel <name>");
                 chat.select(player, lower(args[1]));
             }
+            case "space" -> spaces(player, args);
             case "settings" -> {
                 if (args.length < 3) {
                     settings(player);
@@ -231,6 +233,98 @@ final class ChatCommands implements TabExecutor, Listener {
             case "sticker", "stickers", "attachment" -> attachments(player, action, args);
             default -> menu(player);
         }
+    }
+
+    private void spaces(Player player, String[] args) {
+        require(args, 2, "/chat space <" + String.join("|", SPACE_ACTIONS) + ">");
+        String operation = lower(args[1]);
+        switch (operation) {
+            case "create" -> {
+                require(args, 3, "/chat space create <name>");
+                chat.finish(chat.createSpace(player, tail(args, 2)), id -> {
+                    if (id == null) player.sendMessage(Component.text("Не удалось создать канал.", NamedTextColor.RED));
+                    else player.sendMessage(action("Канал создан: " + id, "/chat channel " + id));
+                }, () -> tell(player, "unavailable"));
+            }
+            case "group" -> {
+                require(args, 4, "/chat space group <игрок[,игрок]> <название>");
+                Set<UUID> members = new java.util.LinkedHashSet<>();
+                for (String name : args[2].split(",", -1)) {
+                    Player member = online(player, name);
+                    if (member == null) return;
+                    members.add(member.getUniqueId());
+                }
+                chat.finish(chat.createSpace(player, tail(args, 3), members, true), id -> {
+                    if (id == null) tell(player, "denied");
+                    else player.sendMessage(action("Группа создана: " + id, "/chat channel " + id));
+                }, () -> tell(player, "unavailable"));
+            }
+            case "invite" -> {
+                require(args, 4, "/chat space invite <id> <player>");
+                Player target = online(player, args[3]);
+                if (target == null) return;
+                chat.finish(chat.inviteSpace(player, args[2], target), ok ->
+                        player.sendMessage(ok ? Component.text("Приглашение отправлено.", NamedTextColor.GREEN)
+                                : Component.text("Нет доступа к этому каналу.", NamedTextColor.RED)),
+                        () -> tell(player, "unavailable"));
+            }
+            case "accept" -> {
+                require(args, 3, "/chat space accept <id>");
+                chat.finish(chat.acceptSpace(player, args[2]), ok -> player.sendMessage(ok
+                        ? Component.text("Ты вошёл в канал.", NamedTextColor.GREEN)
+                        : Component.text("Приглашение не найдено или устарело.", NamedTextColor.YELLOW)),
+                        () -> tell(player, "unavailable"));
+            }
+            case "leave" -> {
+                require(args, 3, "/chat space leave <id>");
+                chat.finish(chat.leaveSpace(player, args[2]), ok -> player.sendMessage(ok
+                        ? Component.text("Ты вышел из канала.", NamedTextColor.GREEN)
+                        : Component.text("Владелец не может выйти из своего канала.", NamedTextColor.YELLOW)),
+                        () -> tell(player, "unavailable"));
+            }
+            case "decline" -> {
+                require(args, 3, "/chat space decline <id>");
+                spaceResult(player, chat.declineSpace(player, args[2]), "Приглашение отклонено.");
+            }
+            case "rename" -> {
+                require(args, 4, "/chat space rename <id> <название>");
+                spaceResult(player, chat.renameSpace(player, args[2], tail(args, 3)), "Канал переименован.");
+            }
+            case "kick", "transfer", "moderator" -> {
+                require(args, operation.equals("moderator") ? 5 : 4, "/chat space " + operation + " <id> <игрок>"
+                        + (operation.equals("moderator") ? " <on|off>" : ""));
+                var target = online(player, args[3]);
+                if (target == null) return;
+                if (operation.equals("moderator") && !Set.of("on", "off").contains(args[4])) {
+                    throw new IllegalArgumentException("/chat space moderator <id> <игрок> <on|off>");
+                }
+                var change = switch (operation) {
+                    case "kick" -> chat.kickSpace(player, args[2], target.getUniqueId());
+                    case "transfer" -> chat.transferSpace(player, args[2], target.getUniqueId());
+                    default -> chat.moderateSpace(player, args[2], target.getUniqueId(), args[4].equals("on"));
+                };
+                spaceResult(player, change, "Участники канала обновлены.");
+            }
+            case "delete" -> {
+                require(args, 3, "/chat space delete <id> [confirm]");
+                String id = args[2];
+                if (!chat.isSpaceMember(id, player.getUniqueId())) {
+                    tell(player, "denied");
+                } else if (args.length != 4 || !args[3].equals("confirm")) {
+                    player.sendMessage(action("[Подтвердить удаление канала]", "/chat space delete " + id + " confirm"));
+                } else {
+                    spaceResult(player, chat.deleteSpace(player, id), "Канал удалён.");
+                }
+            }
+            default -> throw new IllegalArgumentException("/chat space <" + String.join("|", SPACE_ACTIONS) + ">");
+        }
+    }
+
+    private void spaceResult(Player player, java.util.concurrent.CompletableFuture<Boolean> operation, String message) {
+        chat.finish(operation, applied -> {
+            if (applied) player.sendMessage(Component.text(message, NamedTextColor.GREEN));
+            else tell(player, "denied");
+        }, () -> tell(player, "unavailable"));
     }
 
     private void menu(Player player) {
@@ -719,6 +813,14 @@ final class ChatCommands implements TabExecutor, Listener {
                     if (history && player.hasPermission("expertchat.dm")) values.add("dm");
                 } else if (args.length == 3 && args[0].equals("history") && args[1].equals("dm")) {
                     values.addAll(players(sender));
+                } else if (args[0].equals("space")) {
+                    if (args.length == 2) values.addAll(SPACE_ACTIONS);
+                    if (args.length == 3 && args[1].equals("group")) values.addAll(players(sender));
+                    if (args.length == 3 && !Set.of("create", "group", "accept", "decline").contains(args[1])) {
+                        chat.channels(player).stream().map(Channel::id)
+                                .filter(id -> chat.isSpaceMember(id, player.getUniqueId())).forEach(values::add);
+                    }
+                    if (args.length == 4 && Set.of("invite", "kick", "moderator", "transfer").contains(args[1])) values.addAll(players(sender));
                 } else if (args[0].equals("settings")) {
                     if (args.length == 2) {
                         values.add("mode");

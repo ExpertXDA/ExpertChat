@@ -12,7 +12,7 @@ import java.util.Locale;
 final class CallCommand implements TabExecutor {
     private static final String PERMISSION = "expertchat.call";
     private static final String ADMIN_PERMISSION = "expertchat.call.admin";
-    private static final List<String> ACTIONS = List.of("panel", "group", "accept", "decline", "cancel", "invite", "leave", "end",
+    private static final List<String> ACTIONS = List.of("panel", "group", "chat", "mic", "accept", "decline", "cancel", "invite", "leave", "end",
             "kick", "transfer", "status", "help");
     private final CallService calls;
 
@@ -36,13 +36,19 @@ final class CallCommand implements TabExecutor {
             return true;
         }
         String argument = args.length == 2 ? args[1] : null;
-        if (args.length > 2 || (argument != null && !List.of("accept", "decline", "cancel", "invite", "kick", "transfer", "player").contains(action))) {
+        if (args.length > 2 || (argument != null && !List.of("accept", "decline", "cancel", "invite", "kick", "transfer", "player", "chat", "switch", "mic").contains(action))) {
             CallMessages.HELP.send(sender);
             return true;
         }
         switch (action) {
             case "panel" -> calls.panel(player);
+            case "mic" -> calls.microphone(player, argument);
+            case "switch" -> calls.confirmSwitch(player, argument);
             case "group" -> calls.startGroup(player);
+            case "chat" -> {
+                if (argument == null) CallMessages.HELP.send(sender);
+                else calls.joinConversationCall(player, argument);
+            }
             case "accept" -> calls.accept(player, argument);
             case "decline" -> calls.decline(player, argument);
             case "cancel" -> {
@@ -114,6 +120,7 @@ final class CallCommand implements TabExecutor {
         if (player && args.length == 2 && List.of("player", "invite", "cancel", "kick", "transfer").contains(args[0].toLowerCase(Locale.ROOT))) {
             return matches(calls.visiblePlayers(sender), args[1]);
         }
+        if (player && args.length == 2 && args[0].equalsIgnoreCase("mic")) return matches(List.of("on", "off"), args[1]);
         return List.of();
     }
 

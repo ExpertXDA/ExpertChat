@@ -12,6 +12,12 @@ interface VoiceProvider extends AutoCloseable {
 
     boolean join(UUID player, UUID group);
 
+    default boolean move(UUID player, UUID from, UUID to) { return false; }
+
+    default boolean microphone(UUID player, UUID group, boolean enabled) { return false; }
+    default boolean microphoneEnabled(UUID player, UUID group) { return false; }
+    default void voiceMenu(UUID group, dev.expertbridge.api.Multimedia.VoiceMenu menu) { }
+
     default void revoke(UUID player, UUID group) {
     }
 

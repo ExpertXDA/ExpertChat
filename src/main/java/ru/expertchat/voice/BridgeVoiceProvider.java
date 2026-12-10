@@ -35,6 +35,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
     private final CallPolicy callPolicy;
     private final Map<UUID, Room> rooms = new HashMap<>();
     private final Map<UUID, UUID> memberships = new HashMap<>();
+    private final Set<UUID> transmitting = new HashSet<>();
     private Multimedia.Owner owner;
     private boolean video;
     private Set<String> speechDelegates = Set.of();
@@ -111,7 +112,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
     @Override public void tick(java.util.function.Predicate<Player> canSpeak) {
         if (!available()) return;
         memberships.forEach((player, roomId) -> {
-            rooms.get(roomId).audio().access(player, Access.BOTH, callPolicy.ignoredPublishers(player));
+            rooms.get(roomId).audio().access(player, new Access(transmitting.contains(player), true), callPolicy.ignoredPublishers(player));
             if (video) updateVideoAccess(player, roomId);
         });
         if (proximityRadius <= 0) return;
@@ -178,7 +179,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
         var room = rooms.get(roomId);
         if (room == null || !state(player).connected() || memberships.containsKey(player)) return false;
         removeFromProximity(player);
-        room.audio().access(player, Access.BOTH, callPolicy.ignoredPublishers(player));
+        room.audio().access(player, new Access(false, true), callPolicy.ignoredPublishers(player));
         try {
             updateVideoAccess(player, roomId);
             memberships.put(player, roomId);
@@ -186,6 +187,50 @@ final class BridgeVoiceProvider implements VoiceProvider {
         } catch (RuntimeException failure) {
             room.audio().access(player, Access.NONE);
             throw failure;
+        }
+    }
+
+    @Override public boolean microphone(UUID player, UUID roomId, boolean enabled) {
+        var room = rooms.get(roomId);
+        if (room == null || !roomId.equals(memberships.get(player))) return false;
+        room.audio().access(player, new Access(enabled, true), callPolicy.ignoredPublishers(player));
+        if (enabled) transmitting.add(player);
+        else transmitting.remove(player);
+        return true;
+    }
+
+    @Override public boolean move(UUID player, UUID from, UUID to) {
+        Room oldRoom = rooms.get(from), nextRoom = rooms.get(to);
+        if (oldRoom == null || nextRoom == null || !from.equals(memberships.get(player)) || !available()) return false;
+        boolean speaking = transmitting.contains(player);
+        var excluded = callPolicy.ignoredPublishers(player);
+        oldRoom.audio().access(player, Access.NONE);
+        try {
+            if (oldRoom.video() != null) oldRoom.video().access(player, Access.NONE);
+            nextRoom.audio().access(player, new Access(false, true), excluded);
+            updateVideoAccess(player, to);
+        } catch (RuntimeException failure) {
+            nextRoom.audio().access(player, Access.NONE);
+            if (nextRoom.video() != null) nextRoom.video().access(player, Access.NONE);
+            oldRoom.audio().access(player, new Access(speaking, true), excluded);
+            updateVideoAccess(player, from);
+            throw failure;
+        }
+        memberships.put(player, to);
+        transmitting.remove(player);
+        return true;
+    }
+
+    @Override public boolean microphoneEnabled(UUID player, UUID roomId) {
+        return roomId.equals(memberships.get(player)) && transmitting.contains(player);
+    }
+
+    @Override public void voiceMenu(UUID group, Multimedia.VoiceMenu menu) {
+        Room room = rooms.get(group);
+        if (room == null) return;
+        try { room.audio().voiceMenu(menu); }
+        catch (LinkageError | UnsupportedOperationException olderBridge) {
+            // Older Bridge keeps the normal command and ExpertChat UI entry points.
         }
     }
 
@@ -198,6 +243,7 @@ final class BridgeVoiceProvider implements VoiceProvider {
 
     @Override public void revoke(UUID player, UUID roomId) {
         if (!memberships.remove(player, roomId)) return;
+        transmitting.remove(player);
         var room = rooms.get(roomId);
         if (room == null || !available()) return;
         try { room.audio().access(player, Access.NONE); }
@@ -211,7 +257,13 @@ final class BridgeVoiceProvider implements VoiceProvider {
 
     @Override public boolean closeGroup(UUID group) {
         var room = rooms.remove(group);
-        memberships.values().removeIf(group::equals);
+        var members = memberships.entrySet().iterator();
+        while (members.hasNext()) {
+            var member = members.next();
+            if (!group.equals(member.getValue())) continue;
+            transmitting.remove(member.getKey());
+            members.remove();
+        }
         if (room != null) room.close();
         releaseIdleOwner();
         return true;

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,6 +34,38 @@ final class ChatStorageTest {
 
     @AfterEach void close() throws Exception {
         storage.closeAsync().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test void privateSpaceAuthorizesWritesAndSurvivesRestart() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID moderator = UUID.randomUUID();
+        UUID member = UUID.randomUUID();
+        UUID outsider = UUID.randomUUID();
+        String id = "space_123456789012345678901234";
+        storage.createSpace(id, "Event team", owner).get();
+        assertFalse(storage.inviteSpace(id, outsider, member).get());
+        assertFalse(storage.acceptSpace(id, member).get());
+        assertTrue(storage.inviteSpace(id, owner, moderator).get());
+        assertFalse(storage.inviteSpace(id, owner, moderator).get());
+        assertTrue(storage.acceptSpace(id, moderator).get());
+        assertFalse(storage.acceptSpace(id, moderator).get());
+        assertFalse(storage.inviteSpace(id, moderator, member).get());
+        assertTrue(storage.moderateSpace(id, owner, moderator, true).get());
+        assertTrue(storage.inviteSpace(id, moderator, member).get());
+        assertTrue(storage.declineSpace(id, member).get());
+        assertTrue(storage.inviteSpace(id, moderator, member).get());
+        assertTrue(storage.acceptSpace(id, member).get());
+        assertFalse(storage.removeSpaceMember(id, moderator, owner).get());
+        assertTrue(storage.removeSpaceMember(id, moderator, member).get());
+        assertFalse(storage.leaveSpace(id, owner).get());
+        assertTrue(storage.renameSpace(id, owner, "Core team").get());
+        assertTrue(storage.transferSpace(id, owner, moderator).get());
+        assertFalse(storage.deleteSpace(id, owner).get());
+        close();
+        open();
+        assertEquals(List.of(new ChatStorage.Space(id, "Core team", moderator, Set.of(owner, moderator))), storage.spaces().get());
+        assertTrue(storage.deleteSpace(id, moderator).get());
+        assertTrue(storage.spaces().get().isEmpty());
     }
 
     @Test void historyRequiresRecordedAudienceAndSupportsUnicodeSearch() throws Exception {

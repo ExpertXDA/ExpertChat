@@ -67,6 +67,16 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     public interface Backend {
         default boolean callsAvailable(Player player) { return false; }
+        default CompletableFuture<String> createChannel(Player player, String label) {
+            return CompletableFuture.completedFuture(null);
+        }
+        default CompletableFuture<String> createGroup(Player player, String label, Set<UUID> members) {
+            return CompletableFuture.completedFuture(null);
+        }
+        default String groupCallAction(Player player, String conversation) { return ""; }
+        default boolean joinGroupCall(Player player, String conversation) { return false; }
+        /** Compact status for the persistent call strip above the conversation. */
+        default String callSummary(Player player) { return ""; }
         List<Conversation> conversations(Player player);
 
         String selectedConversation(Player player);
@@ -275,6 +285,33 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         }
     }
 
+    /** Re-renders the small call strip without interrupting the open conversation. */
+    public void callChanged() {
+        for (var entry : List.copyOf(windows.entrySet())) {
+            Player player = Bukkit.getPlayer(entry.getKey());
+            Window window = entry.getValue();
+            if (player != null && MESSENGER.equals(window.template)) {
+                String summary = backend.callSummary(player) + "\n" + backend.groupCallAction(player, window.conversation);
+                if (!summary.equals(window.callSummary)) {
+                    window.callSummary = summary;
+                    scheduleRender(player, window);
+                }
+            }
+        }
+    }
+
+    /** Re-renders open navigation after a persisted user channel changes. */
+    public void channelsChanged() {
+        for (var entry : List.copyOf(windows.entrySet())) {
+            Player player = Bukkit.getPlayer(entry.getKey());
+            Window window = entry.getValue();
+            if (player != null) {
+                if (!canRead(player, window)) closeWindow(entry.getKey(), window);
+                else if (MESSENGER.equals(window.template)) scheduleRender(player, window);
+            }
+        }
+    }
+
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         grantBinding(event.getPlayer());
@@ -337,6 +374,10 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         if (SETTINGS.equals(event.template())) {
             changePreference(player, window, event);
         } else if (MESSENGER.equals(event.template())) {
+            if (window.creatingChannel) {
+                createChannelAction(player, window, event);
+                return;
+            }
             if (window.pickingDirect) {
                 direct(player, window, event);
                 return;
@@ -357,10 +398,15 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "calls" -> {
                     if (backend.callsAvailable(player)) player.performCommand("expertchat:call panel");
                 }
+                case "conversation-call" -> {
+                    if (backend.joinGroupCall(player, window.conversation)) player.performCommand("expertchat:call panel");
+                }
                 case "direct" -> {
                     window.directName = "";
                     window.directStatus = "";
                     window.directPage = 0;
+                    window.pickingGroup = false;
+                    window.groupInvitees.clear();
                     window.pickingDirect = true;
                     stopActivity(player, window);
                     scheduleRender(player, window);
@@ -686,7 +732,31 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     private void direct(Player player, Window window, Uis.Action event) {
         switch (event.key()) {
-            case "direct-back" -> window.pickingDirect = false;
+            case "new-channel" -> {
+                if (window.pickingGroup) return;
+                window.creatingChannel = true;
+                window.channelName = "";
+                window.channelStatus = "";
+            }
+            case "new-group" -> {
+                if (!window.pickingGroup) {
+                    window.pickingGroup = true;
+                    window.directName = "";
+                    window.directStatus = "";
+                    window.directPage = 0;
+                    window.groupInvitees.clear();
+                } else if (!window.groupInvitees.isEmpty()) {
+                    window.creatingChannel = true;
+                    window.channelName = "";
+                    window.channelStatus = "";
+                }
+            }
+            case "direct-back" -> {
+                if (window.pickingGroup) {
+                    window.pickingGroup = false;
+                    window.groupInvitees.clear();
+                } else window.pickingDirect = false;
+            }
             case "direct-name" -> {
                 window.directName = Dev38MessengerLayout.limit(event.value().strip(), 64);
                 window.directPage = 0;
@@ -698,6 +768,14 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 String prefix = "direct-player-";
                 if (!event.key().startsWith(prefix)) return;
                 UUID recipient = UUID.fromString(event.key().substring(prefix.length()));
+                if (window.pickingGroup) {
+                    if (!window.groupInvitees.remove(recipient) && window.groupInvitees.size() < 15
+                            && backend.directRecipients(player).stream().anyMatch(candidate -> candidate.id().equals(recipient))) {
+                        window.groupInvitees.add(recipient);
+                    }
+                    scheduleRender(player, window);
+                    return;
+                }
                 String target = backend.openDirect(player, recipient);
                 var selected = backend.conversations(player).stream().filter(c -> c.id().equals(target)).findFirst();
                 if (selected.isPresent()) {
@@ -973,6 +1051,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private UiDocument build(Player player, Window window) {
+        if (window.creatingChannel) return layout.createChannel(player, window);
         if (window.pickingDirect) return layout.direct(player, window, backend.directRecipients(player));
         var available = backend.conversations(player);
         var selected = available.stream().filter(it -> it.id().equals(window.conversation)).findFirst().orElseThrow();
@@ -1000,6 +1079,47 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     private void status(Player player, Window window, String russian, String english) {
         window.status = word(player, russian, english);
+        scheduleRender(player, window);
+    }
+
+    private void createChannelAction(Player player, Window window, Uis.Action event) {
+        if (window.channelPending) return;
+        switch (event.key()) {
+            case "new-channel-back" -> window.creatingChannel = false;
+            case "new-channel-name" -> {
+                window.channelName = Dev38MessengerLayout.limit(event.value(), 48);
+                window.channelStatus = "";
+                return;
+            }
+            case "new-channel-submit" -> {
+                if (window.channelName.isBlank()) {
+                    window.channelStatus = word(player, "Введи название канала", "Enter a channel name");
+                    break;
+                }
+                window.channelPending = true;
+                var creation = window.pickingGroup
+                        ? backend.createGroup(player, window.channelName, Set.copyOf(window.groupInvitees))
+                        : backend.createChannel(player, window.channelName);
+                creation.whenComplete((id, failure) ->
+                        Bukkit.getScheduler().runTask(plugin, () -> {
+                            if (!current(player, window)) return;
+                            window.channelPending = false;
+                            var conversation = id == null ? null : backend.conversations(player).stream()
+                                    .filter(entry -> entry.id().equals(id)).findFirst().orElse(null);
+                            if (conversation != null) {
+                                window.creatingChannel = false;
+                                window.pickingDirect = false;
+                                window.pickingGroup = false;
+                                window.groupInvitees.clear();
+                                changeConversation(player, window, conversation);
+                            } else {
+                                window.channelStatus = word(player, "Канал не создан. Попробуй ещё раз.", "Channel not created. Try again.");
+                                scheduleRender(player, window);
+                            }
+                        }));
+            }
+            default -> { return; }
+        }
         scheduleRender(player, window);
     }
 
@@ -1092,6 +1212,13 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         String directStatus = "";
         int directPage;
         boolean pickingDirect;
+        boolean creatingChannel;
+        boolean channelPending;
+        boolean pickingGroup;
+        final Set<UUID> groupInvitees = new java.util.LinkedHashSet<>();
+        String channelName = "";
+        String channelStatus = "";
+        String callSummary = "";
         String before = "";
         String after = "";
         String status = "";

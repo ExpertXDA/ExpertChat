@@ -54,21 +54,38 @@ import java.util.regex.Pattern;
 final class ChatService implements ExpertChatApi, Listener {
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Pattern LINK = Pattern.compile("(?iu)(?:https?://|www\\.|discord\\.gg/)");
+    private static final Pattern PRIVATE_CHANNEL_ID = Pattern.compile("(?:space|group)_[a-f0-9]{24}");
     final ChatStorage storage;
     private final JavaPlugin plugin;
     private final ChatFormatting formatting;
     private final Map<UUID, Session> sessions = new HashMap<>();
     private final Map<String, RegisteredChannel> customChannels = new LinkedHashMap<>();
+    private final Map<String, UserSpace> spaces = new LinkedHashMap<>();
+    private int spacesCreating;
+    private boolean spacesLoaded;
+    private boolean spacesLoading;
     private final List<FormatProvider> formatProviders = new ArrayList<>();
     private final List<RestrictionProvider> restrictions = new ArrayList<>();
     private final List<VisibilityProvider> visibility = new ArrayList<>();
     private final Map<ChatStorage.DraftKey, CompletableFuture<UUID>> draftWrites = new HashMap<>();
     private ChatConfig config;
     private ChatPresentation presentation = ChatPresentation.VANILLA;
+    private Runnable groupMembershipChanged = () -> {};
 
     record Query(List<Component> lines, ChatStorage.Cursor next) {}
     record Route(Channel channel, String destination, Player peer) {}
     private record RegisteredChannel(Channel channel, RecipientProvider provider) {}
+    private static final class UserSpace {
+        final Channel channel;
+        final UUID owner;
+        final Set<UUID> members;
+
+        UserSpace(Channel channel, UUID owner, Set<UUID> members) {
+            this.channel = channel;
+            this.owner = owner;
+            this.members = new HashSet<>(members);
+        }
+    }
     private record Draft(String text, CardType cardType, ItemStack[] items) {}
     private record Selection(Channel channel, String text) {}
     private record Mark(long time, String normalized) {}
@@ -135,6 +152,7 @@ final class ChatService implements ExpertChatApi, Listener {
 
     ChatConfig config() { return config; }
     void presentation(ChatPresentation next) { presentation = next; }
+    void groupMembershipChanged(Runnable listener) { groupMembershipChanged = listener; }
     void config(ChatConfig next) {
         for (Channel configured : next.channels().values()) {
             RegisteredChannel runtime = customChannels.get(configured.id());
@@ -181,6 +199,15 @@ final class ChatService implements ExpertChatApi, Listener {
                 config.tell(player, "unavailable");
             }
         });
+        if (!spacesLoaded && !spacesLoading) {
+            spacesLoading = true;
+            finish(storage.spaces(), loaded -> {
+                loaded.forEach(this::addSpace);
+                spacesLoaded = true;
+                presentation.channelsChanged();
+                spacesLoading = false;
+            }, () -> spacesLoading = false);
+        }
     }
 
     private Session session(Player player) { return sessions.get(player.getUniqueId()); }
@@ -283,16 +310,146 @@ final class ChatService implements ExpertChatApi, Listener {
     }
 
     Channel channel(String id) {
+        if (id == null) return null;
+        UserSpace space = spaces.get(id);
+        if (PRIVATE_CHANNEL_ID.matcher(id).matches()) return space == null ? null : space.channel;
         Channel configured = config.channels().get(id);
         RegisteredChannel custom = customChannels.get(id);
         return configured != null ? configured : custom == null ? null : custom.channel;
     }
 
     private Collection<Channel> allChannels() {
-        List<Channel> all = new ArrayList<>(config.channels().values());
+        List<Channel> all = new ArrayList<>();
+        config.channels().values().stream().filter(channel -> !PRIVATE_CHANNEL_ID.matcher(channel.id()).matches()).forEach(all::add);
         customChannels.values().stream().map(RegisteredChannel::channel)
                 .filter(channel -> !config.channels().containsKey(channel.id())).forEach(all::add);
+        spaces.values().stream().map(space -> space.channel).forEach(all::add);
         return all;
+    }
+
+    private void addSpace(ChatStorage.Space saved) {
+        if (PRIVATE_CHANNEL_ID.matcher(saved.id()).matches()) {
+            Channel channel = new Channel(saved.id(), saved.label(), "#", Scope.CUSTOM, "global", 0,
+                    Map.of(), Set.of(), "", "", "", java.util.EnumSet.allOf(Content.class), 0, 0, true);
+            spaces.put(saved.id(), new UserSpace(channel, saved.owner(), saved.members()));
+        }
+    }
+
+    CompletableFuture<String> createSpace(Player owner, String label) {
+        return createSpace(owner, label, Set.of(), false);
+    }
+
+    CompletableFuture<String> createSpace(Player owner, String label, Set<UUID> invitees, boolean group) {
+        mainRequired();
+        if (!readyToCreateSpace(owner, label) || invitees.size() > 15 || group && invitees.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        for (UUID id : invitees) {
+            Player peer = Bukkit.getPlayer(id);
+            if (peer == null || !directAllowed(owner, peer)) return CompletableFuture.completedFuture(null);
+        }
+        String id = (group ? "group_" : "space_") + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        spacesCreating++;
+        return storage.createSpace(id, label.strip(), owner.getUniqueId(), Set.copyOf(invitees)).whenComplete((saved, error) ->
+                main(() -> --spacesCreating)).thenCompose(saved -> main(() -> {
+            addSpace(saved);
+            presentation.selected(owner);
+            for (UUID target : invitees) {
+                Player peer = Bukkit.getPlayer(target);
+                if (peer != null) notifySpaceInvite(peer, id, saved.label());
+            }
+            return saved.id();
+        }));
+    }
+
+    private boolean readyToCreateSpace(Player owner, String label) {
+        return owner.hasPermission("expertchat.use") && loaded(owner) && spacesLoaded && validSpaceLabel(label)
+                && spaces.size() + spacesCreating < 128;
+    }
+
+    CompletableFuture<Boolean> inviteSpace(Player inviter, String id, Player target) {
+        UserSpace space = spaces.get(id);
+        if (space == null || !space.members.contains(inviter.getUniqueId()) || target == null
+                || space.members.contains(target.getUniqueId()) || !visible(inviter, target)) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return storage.inviteSpace(id, inviter.getUniqueId(), target.getUniqueId()).thenCompose(ok -> main(() -> {
+            if (ok && target.isOnline()) {
+                notifySpaceInvite(target, id, space.channel.label());
+            }
+            return ok;
+        }));
+    }
+
+    private void notifySpaceInvite(Player target, String id, String label) {
+        boolean ru = target.locale().getLanguage().equals("ru");
+        target.sendMessage(Component.text((ru ? "Приглашение в «" : "Invitation to «") + label + "». ", NamedTextColor.AQUA)
+                .append(Component.text(ru ? "[Войти]" : "[Join]", NamedTextColor.GREEN)
+                        .clickEvent(ClickEvent.runCommand("/chat space accept " + id)))
+                .append(Component.text(ru ? " [Отклонить]" : " [Decline]", NamedTextColor.GRAY)
+                        .clickEvent(ClickEvent.runCommand("/chat space decline " + id))));
+    }
+
+    CompletableFuture<Boolean> acceptSpace(Player player, String id) {
+        UserSpace space = spaces.get(id);
+        if (space == null) return CompletableFuture.completedFuture(false);
+        return refreshSpaces(storage.acceptSpace(id, player.getUniqueId()));
+    }
+
+    CompletableFuture<Boolean> leaveSpace(Player player, String id) {
+        UserSpace space = spaces.get(id);
+        if (space == null || space.owner.equals(player.getUniqueId())) return CompletableFuture.completedFuture(false);
+        return refreshSpaces(storage.leaveSpace(id, player.getUniqueId()));
+    }
+
+    CompletableFuture<Boolean> declineSpace(Player player, String id) {
+        return storage.declineSpace(id, player.getUniqueId());
+    }
+
+    CompletableFuture<Boolean> renameSpace(Player player, String id, String label) {
+        if (!validSpaceLabel(label)) return CompletableFuture.completedFuture(false);
+        return refreshSpaces(storage.renameSpace(id, player.getUniqueId(), label.strip()));
+    }
+
+    CompletableFuture<Boolean> deleteSpace(Player player, String id) {
+        return refreshSpaces(storage.deleteSpace(id, player.getUniqueId()));
+    }
+
+    CompletableFuture<Boolean> transferSpace(Player player, String id, UUID target) {
+        return refreshSpaces(storage.transferSpace(id, player.getUniqueId(), target));
+    }
+
+    CompletableFuture<Boolean> kickSpace(Player player, String id, UUID target) {
+        return refreshSpaces(storage.removeSpaceMember(id, player.getUniqueId(), target));
+    }
+
+    CompletableFuture<Boolean> moderateSpace(Player player, String id, UUID target, boolean enabled) {
+        return refreshSpaces(storage.moderateSpace(id, player.getUniqueId(), target, enabled));
+    }
+
+    private static boolean validSpaceLabel(String label) {
+        return label != null && !label.isBlank() && label.strip().length() <= 48
+                && label.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    private CompletableFuture<Boolean> refreshSpaces(CompletableFuture<Boolean> change) {
+        return change.thenCompose(applied -> applied ? storage.spaces().thenCompose(current -> main(() -> {
+            spaces.clear();
+            current.forEach(this::addSpace);
+            groupMembershipChanged.run();
+            presentation.channelsChanged();
+            return true;
+        })) : CompletableFuture.completedFuture(false));
+    }
+
+    boolean isSpaceMember(String id, UUID player) {
+        UserSpace space = spaces.get(id);
+        return space != null && space.members.contains(player);
+    }
+
+    boolean canJoinGroupChat(String id, Player player) {
+        return id != null && id.startsWith("group_") && loaded(player)
+                && player.hasPermission("expertchat.use") && isSpaceMember(id, player.getUniqueId());
     }
 
     Channel selected(Player player) {
@@ -366,12 +523,14 @@ final class ChatService implements ExpertChatApi, Listener {
     private boolean mayUseChannel(Player player, Channel channel) {
         return player.hasPermission("expertchat.use") && permission(player, channel.sendPermission())
                 && permission(player, channel.readPermission()) && allowedWorld(player, channel)
-                && (channel.scope() != Scope.CUSTOM || customChannels.containsKey(channel.id()));
+                && (channel.scope() != Scope.CUSTOM || customChannels.containsKey(channel.id())
+                    || isSpaceMember(channel.id(), player.getUniqueId()));
     }
 
     private boolean canReceive(Player player, Channel channel) {
         return player.hasPermission("expertchat.use") && permission(player, channel.readPermission()) && allowedWorld(player, channel)
-                && (channel.scope() != Scope.CUSTOM || customChannels.containsKey(channel.id()));
+                && (channel.scope() != Scope.CUSTOM || customChannels.containsKey(channel.id())
+                    || isSpaceMember(channel.id(), player.getUniqueId()));
     }
 
     boolean canHistory(Player player, Channel channel) {
@@ -507,14 +666,17 @@ final class ChatService implements ExpertChatApi, Listener {
         Collection<UUID> custom = List.of();
         if (channel.scope() == Scope.CUSTOM) {
             RegisteredChannel registration = customChannels.get(channel.id());
-            if (registration == null) {
-                return result;
-            }
-            try {
-                custom = Set.copyOf(registration.provider.resolve(author));
-            } catch (RuntimeException failure) {
-                plugin.getLogger().warning("ExpertChat channel recipient provider failed: " + failure.getClass().getSimpleName());
-                return result;
+            if (registration != null) {
+                try {
+                    custom = Set.copyOf(registration.provider.resolve(author));
+                } catch (RuntimeException failure) {
+                    plugin.getLogger().warning("ExpertChat channel recipient provider failed: " + failure.getClass().getSimpleName());
+                    return result;
+                }
+            } else {
+                UserSpace space = spaces.get(channel.id());
+                if (space == null) return result;
+                custom = Set.copyOf(space.members);
             }
         }
         Location origin = author != null && channel.scope() == Scope.RADIUS ? author.getLocation() : null;
@@ -928,7 +1090,7 @@ final class ChatService implements ExpertChatApi, Listener {
                 delivered.add(id);
             }
         }
-        if (echoConsole && !plan.message.direct()) {
+        if (echoConsole && !plan.message.direct() && !PRIVATE_CHANNEL_ID.matcher(plan.message.destination()).matches()) {
             Bukkit.getConsoleSender().sendMessage(plan.rendered);
         }
         afterDelivery(plan, delivered);
@@ -1014,7 +1176,8 @@ final class ChatService implements ExpertChatApi, Listener {
 
     CompletableFuture<Message> visibleRecord(Player viewer, UUID id, boolean moderator) {
         return storage.visible(viewer.getUniqueId(), id, moderator).thenCompose(message -> main(
-                () -> message != null && viewer.isOnline() && (moderator ? viewer.hasPermission("expertchat.moderate") : canReadNow(viewer, message, true))
+                () -> message != null && viewer.isOnline() && (moderator && !PRIVATE_CHANNEL_ID.matcher(message.destination()).matches()
+                        ? viewer.hasPermission("expertchat.moderate") : canReadNow(viewer, message, true))
                         ? message : null));
     }
 
@@ -1141,7 +1304,7 @@ final class ChatService implements ExpertChatApi, Listener {
         mainRequired();
         ChatConfig.validateChannel(channel);
         Channel configured = config.channels().get(channel.id());
-        if (customChannels.containsKey(channel.id())
+        if (customChannels.containsKey(channel.id()) || PRIVATE_CHANNEL_ID.matcher(channel.id()).matches()
                 || configured != null && (configured.scope() != Scope.CUSTOM || channel.scope() != Scope.CUSTOM)
                 || channel.scope() == Scope.CUSTOM && provider == null) {
             throw new IllegalArgumentException("Duplicate or incomplete channel " + channel.id());

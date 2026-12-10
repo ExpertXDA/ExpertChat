@@ -27,6 +27,8 @@ The default local range is 100 blocks and 50 blocks in the Nether. Prefix a mess
 
 Use `SERVER`, `WORLD`, `RADIUS` or `PERMISSION` to choose channel recipients, or register a `CUSTOM` recipient provider through the [server API](docs/API.md). Send, read and history permissions are independent. Local history uses the saved recipients and current permissions. If another plugin owns `/msg` or `/reply`, use `/ecmsg` and `/ecreply` or change `aliases` in `config.yml`.
 
+In the messenger, open `+` and choose **New channel** for an invite-only text feed or **New group chat** to pick several players. Group members can start or join the active call from the conversation header. Ordinary clients can use `/chat space` to create and manage these conversations and `/call chat <id>` to join the group call. Each join starts with call transmission disabled. Use the microphone button or `/call mic on` to allow transmission from your voice client. Server channels remain configured in `channels.yml`.
+
 ## In game
 
 | Command | Action |
@@ -60,7 +62,7 @@ Back up the ExpertChat database and configuration before upgrading. For rollback
 
 ## Composer and media
 
-ExpertBridge 4.0.5 displays photos, GIFs, voice notes and shared items inside the Minecraft chat feed. The messenger previews photos and plays voice drafts before sending. Use the expression picker to browse emoji, GIFs and sticker packs. Configure the HTTPS endpoint in `media.yml` for file uploads and previews. Click a photo to open the full-size view, scroll to zoom, and press Esc to return. Both sides of a Bridge voice connection can use 48 kHz when supported.
+ExpertBridge 4.0.6 displays photos, GIFs, voice notes and shared items inside the Minecraft chat feed. The messenger previews photos and plays voice drafts before sending. Use the expression picker to browse emoji, GIFs and sticker packs. Configure the HTTPS endpoint in `media.yml` for file uploads and previews. Click a photo to open the full-size view, scroll to zoom, and press Esc to return. Both sides of a Bridge voice connection can use 48 kHz when supported.
 
 ExpertChat settings include a local voice note volume slider from 0 to 100%. A fresh Bridge client uses Left Alt for Push-to-Talk. Change it in Minecraft Controls.
 

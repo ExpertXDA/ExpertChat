@@ -2,7 +2,7 @@ name: ExpertChat
 version: ${version}
 main: ru.expertchat.ExpertChatPlugin
 api-version: '1.21.11'
-softdepend: [ExpertBridge, voicechat, LuckPerms, PlaceholderAPI, Vault, Essentials, CMI]
+softdepend: [ExpertBridge, voicechat, PlasmoVoice, pv-addon-groups, LuckPerms, PlaceholderAPI, Vault, Essentials, CMI]
 commands:
   expertchat: {description: ExpertChat menu and administration, aliases: [ec]}
   chat: {description: Channels and message history}

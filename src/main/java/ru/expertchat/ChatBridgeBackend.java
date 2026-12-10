@@ -50,6 +50,40 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         return calls.available() && player.hasPermission("expertchat.call");
     }
 
+    @Override public CompletableFuture<String> createChannel(Player player, String label) {
+        return chat.createSpace(player, label);
+    }
+
+    @Override public CompletableFuture<String> createGroup(Player player, String label, Set<UUID> members) {
+        return chat.createSpace(player, label, members, true);
+    }
+
+    @Override public String groupCallAction(Player player, String conversation) {
+        if (!callsAvailable(player) || !chat.canJoinGroupChat(conversation, player)) return "";
+        boolean ru = player.locale().getLanguage().equals("ru");
+        return calls.conversationCallActive(player, conversation) ? (ru ? "Войти в звонок" : "Join call")
+                : (ru ? "Позвонить" : "Start call");
+    }
+
+    @Override public boolean joinGroupCall(Player player, String conversation) {
+        if (!callsAvailable(player)) return false;
+        String previousRequest = calls.pendingSwitch(player);
+        return calls.joinConversationCall(player, conversation)
+                || !java.util.Objects.equals(previousRequest, calls.pendingSwitch(player));
+    }
+
+    @Override public String callSummary(Player player) {
+        if (!callsAvailable(player)) return "";
+        CallService.RoomView room = calls.room(player);
+        if (room.id() != null) {
+            return player.locale().getLanguage().equals("ru")
+                    ? "В звонке · " + room.participants().size() + " участн."
+                    : "In call · " + room.participants().size() + " members";
+        }
+        return room.invited()
+                ? (player.locale().getLanguage().equals("ru") ? "Входящий звонок" : "Incoming call") : "";
+    }
+
     void onActivity(Consumer<String> listener) { activityChanged = listener; }
 
     @Override public List<Dev38Messenger.Conversation> conversations(Player player) {

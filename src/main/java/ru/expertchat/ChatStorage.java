@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -89,6 +90,9 @@ final class ChatStorage implements AutoCloseable {
     record DraftWrite(UUID message, boolean created) {}
     record DraftState(Message message, boolean pending) {}
     record DirectPeer(UUID player, String name) {}
+    record Space(String id, String label, UUID owner, Set<UUID> members) {
+        Space { members = Set.copyOf(members); }
+    }
 
     ChatStorage(Setup setup, Logger logger) {
         this.setup = setup;
@@ -137,6 +141,10 @@ final class ChatStorage implements AutoCloseable {
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_report (id TEXT PRIMARY KEY,message TEXT NOT NULL,author TEXT NOT NULL,reason TEXT NOT NULL,created BIGINT NOT NULL,handled_by TEXT,UNIQUE(message,author))");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audit (created BIGINT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,context TEXT NOT NULL)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_call (id TEXT NOT NULL,kind TEXT NOT NULL,organizer TEXT NOT NULL,participants TEXT NOT NULL,invitee TEXT,started BIGINT NOT NULL,ended BIGINT NOT NULL,outcome TEXT NOT NULL)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space (id TEXT PRIMARY KEY,label TEXT NOT NULL,owner TEXT NOT NULL,created BIGINT NOT NULL)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space_member (space TEXT NOT NULL REFERENCES ec_space(id) ON DELETE CASCADE,player TEXT NOT NULL,role TEXT NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space,player))");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space_invite (space TEXT NOT NULL REFERENCES ec_space(id) ON DELETE CASCADE,player TEXT NOT NULL,inviter TEXT NOT NULL,created BIGINT NOT NULL,PRIMARY KEY(space,player))");
+                sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_space_member_player ON ec_space_member(player,space)");
             }
             migrateSearchText();
             purgeNow();
@@ -182,6 +190,133 @@ final class ChatStorage implements AutoCloseable {
     CompletableFuture<Integer> preference(UUID player, String key, String value) {
         return submit(() -> update("INSERT INTO ec_pref(player,setting,value) VALUES(?,?,?) ON CONFLICT(player,setting) DO UPDATE SET value=excluded.value",
                 player, key, value));
+    }
+
+    CompletableFuture<List<Space>> spaces() {
+        return submit(() -> {
+            Map<String, SpaceBuilder> values = new LinkedHashMap<>();
+            try (PreparedStatement sql = sql("SELECT s.id,s.label,s.owner,m.player FROM ec_space s JOIN ec_space_member m ON m.space=s.id WHERE m.accepted=1 ORDER BY s.created,s.id");
+                 ResultSet rows = sql.executeQuery()) {
+                while (rows.next()) {
+                    String id = rows.getString(1);
+                    String label = rows.getString(2);
+                    UUID owner = uuid(rows.getString(3));
+                    SpaceBuilder builder = values.computeIfAbsent(id, key -> new SpaceBuilder(key, label, owner));
+                    builder.members.add(uuid(rows.getString(4)));
+                }
+            }
+            return values.values().stream().map(SpaceBuilder::build).toList();
+        });
+    }
+
+    CompletableFuture<Space> createSpace(String id, String label, UUID owner) {
+        return createSpace(id, label, owner, Set.of());
+    }
+
+    CompletableFuture<Space> createSpace(String id, String label, UUID owner, Set<UUID> invitees) {
+        return submitReliable(() -> transaction(() -> {
+            long now = System.currentTimeMillis();
+            update("INSERT INTO ec_space(id,label,owner,created) VALUES(?,?,?,?)", id, label, owner, now);
+            update("INSERT INTO ec_space_member(space,player,role,accepted) VALUES(?,?,?,1)", id, owner, "OWNER");
+            for (UUID invitee : invitees) {
+                update("INSERT INTO ec_space_invite(space,player,inviter,created) VALUES(?,?,?,?)", id, invitee, owner, now);
+            }
+            return new Space(id, label, owner, Set.of(owner));
+        }));
+    }
+
+    CompletableFuture<Boolean> inviteSpace(String id, UUID inviter, UUID player) {
+        return submitReliable(() -> update("""
+                INSERT INTO ec_space_invite(space,player,inviter,created)
+                SELECT m.space,?,?,? FROM ec_space_member m
+                WHERE m.space=? AND m.player=? AND m.accepted=1 AND m.role IN ('OWNER','MODERATOR')
+                  AND NOT EXISTS (SELECT 1 FROM ec_space_member target WHERE target.space=m.space AND target.player=? AND target.accepted=1)
+                ON CONFLICT(space,player) DO NOTHING
+                """, player, inviter, System.currentTimeMillis(), id, inviter, player) > 0);
+    }
+
+    CompletableFuture<Boolean> acceptSpace(String id, UUID player) {
+        return submitReliable(() -> transaction(() -> {
+            int invited = update("DELETE FROM ec_space_invite WHERE space=? AND player=?", id, player);
+            if (invited == 0) return false;
+            update("INSERT INTO ec_space_member(space,player,role,accepted) VALUES(?,?,?,1) ON CONFLICT(space,player) DO UPDATE SET accepted=1", id, player, "MEMBER");
+            return true;
+        }));
+    }
+
+    CompletableFuture<Boolean> leaveSpace(String id, UUID player) {
+        return submitReliable(() -> transaction(() -> removeSpaceMember(id, player)));
+    }
+
+    CompletableFuture<Boolean> declineSpace(String id, UUID player) {
+        return submitReliable(() -> update("DELETE FROM ec_space_invite WHERE space=? AND player=?", id, player) > 0);
+    }
+
+    CompletableFuture<Boolean> renameSpace(String id, UUID owner, String label) {
+        return submitReliable(() -> update("UPDATE ec_space SET label=? WHERE id=? AND owner=?", label, id, owner) > 0);
+    }
+
+    CompletableFuture<Boolean> deleteSpace(String id, UUID owner) {
+        return submitReliable(() -> update("DELETE FROM ec_space WHERE id=? AND owner=?", id, owner) > 0);
+    }
+
+    CompletableFuture<Boolean> transferSpace(String id, UUID owner, UUID successor) {
+        if (owner.equals(successor)) return CompletableFuture.completedFuture(false);
+        return submitReliable(() -> transaction(() -> {
+            int changed = update("""
+                    UPDATE ec_space SET owner=? WHERE id=? AND owner=? AND EXISTS
+                        (SELECT 1 FROM ec_space_member WHERE space=? AND player=? AND accepted=1)
+                    """, successor, id, owner, id, successor);
+            if (changed == 0) return false;
+            update("UPDATE ec_space_member SET role='MEMBER' WHERE space=? AND player=?", id, owner);
+            update("UPDATE ec_space_member SET role='OWNER' WHERE space=? AND player=?", id, successor);
+            return true;
+        }));
+    }
+
+    CompletableFuture<Boolean> moderateSpace(String id, UUID owner, UUID target, boolean enabled) {
+        return submitReliable(() -> transaction(() -> {
+            int changed = update("""
+                    UPDATE ec_space_member SET role=? WHERE space=? AND player=? AND accepted=1 AND role<>'OWNER'
+                        AND EXISTS (SELECT 1 FROM ec_space WHERE id=? AND owner=?)
+                    """, enabled ? "MODERATOR" : "MEMBER", id, target, id, owner);
+            if (changed > 0 && !enabled) update("DELETE FROM ec_space_invite WHERE space=? AND inviter=?", id, target);
+            return changed > 0;
+        }));
+    }
+
+    CompletableFuture<Boolean> removeSpaceMember(String id, UUID actor, UUID target) {
+        if (actor.equals(target)) return CompletableFuture.completedFuture(false);
+        return submitReliable(() -> transaction(() -> {
+            try (var sql = sql("SELECT role FROM ec_space_member WHERE space=? AND player=? AND accepted=1", id, actor);
+                 var rows = sql.executeQuery()) {
+                if (!rows.next()) return false;
+                String role = rows.getString(1);
+                if (!role.equals("OWNER") && !role.equals("MODERATOR")) return false;
+                if (role.equals("MODERATOR")) {
+                    try (var targetRole = sql("SELECT 1 FROM ec_space_member WHERE space=? AND player=? AND role IN ('OWNER','MODERATOR')", id, target);
+                         var targetRows = targetRole.executeQuery()) {
+                        if (targetRows.next()) return false;
+                    }
+                }
+            }
+            return removeSpaceMember(id, target);
+        }));
+    }
+
+    private boolean removeSpaceMember(String id, UUID target) throws SQLException {
+        boolean removed = update("DELETE FROM ec_space_member WHERE space=? AND player=? AND role<>'OWNER'", id, target) > 0;
+        if (removed) update("DELETE FROM ec_space_invite WHERE space=? AND (player=? OR inviter=?)", id, target, target);
+        return removed;
+    }
+
+    private static final class SpaceBuilder {
+        final String id;
+        final String label;
+        final UUID owner;
+        final Set<UUID> members = new HashSet<>();
+        SpaceBuilder(String id, String label, UUID owner) { this.id = id; this.label = label; this.owner = owner; }
+        Space build() { return new Space(id, label, owner, members); }
     }
 
     CompletableFuture<Void> channelSelection(UUID player, String channel) {

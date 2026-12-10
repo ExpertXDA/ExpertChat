@@ -38,6 +38,7 @@ public final class CallPanel implements AutoCloseable {
     private final Subscription actions;
     private final Subscription closes;
     private final Map<UUID, Window> windows = new HashMap<>();
+    private final PlasmoGroups plasmoGroups = new PlasmoGroups();
 
     private static final class Window {
         UUID session;
@@ -49,8 +50,10 @@ public final class CallPanel implements AutoCloseable {
         boolean viewingVideo;
         boolean canFloatVideo;
         boolean videoControls;
+        PlasmoGroups.Catalogue catalogue;
         UUID videoChannel;
         UUID nativeAudioChannel;
+        String pendingSwitch;
         String search = "";
     }
 
@@ -94,11 +97,16 @@ public final class CallPanel implements AutoCloseable {
             var window = windows.get(id);
             var player = Bukkit.getPlayer(id);
             if (window == null) continue;
-            if (!isCallScreen(id, window)) {
-                windows.remove(id, window);
-            } else if (player == null || !player.hasPermission("expertchat.call") || !calls.available()) {
+            if (player == null || !player.hasPermission("expertchat.call") || !calls.available()) {
                 windows.remove(id);
                 owner.close(id, window.session);
+                continue;
+            }
+            // A window is absent from document() until the client acknowledges its first snapshot.
+            var visible = owner.document(id, window.session);
+            if (visible.isEmpty()) continue;
+            if (!PAGE.equals(visible.get().template())) {
+                windows.remove(id, window);
             } else if (refreshView(player, window)) {
                 update(player, window);
             }
@@ -129,11 +137,16 @@ public final class CallPanel implements AutoCloseable {
         if (videoChanged) window.viewingVideo = false;
         window.videoChannel = video;
         var labels = room.participants().stream().map(member -> member.id() == null ? "" : voiceRoute.apply(member.id())).toList();
+        var oldCatalogue = window.catalogue;
+        if (oldCatalogue != null) window.catalogue = plasmoGroups.catalogue(player);
+        String previousSwitch = window.pendingSwitch;
+        window.pendingSwitch = calls.pendingSwitch(player);
         boolean wasPicking = window.picker;
         if (window.picker && (room.invited() || room.id() != null && (!room.group() || !room.organizer()))) window.picker = false;
         var invitees = window.picker ? candidates(player, room, window.search) : List.<String>of();
         boolean changed = controlsChanged || audioChanged || videoChanged || !room.equals(window.room) || !labels.equals(window.labels)
-                || !invitees.equals(window.invitees) || wasPicking != window.picker;
+                || !invitees.equals(window.invitees) || wasPicking != window.picker
+                || !Objects.equals(oldCatalogue, window.catalogue) || !Objects.equals(previousSwitch, window.pendingSwitch);
         window.room = room;
         window.labels = labels;
         window.invitees = invitees;
@@ -162,12 +175,25 @@ public final class CallPanel implements AutoCloseable {
             return;
         }
         switch (event.key()) {
+            case "switch-confirm" -> calls.confirmSwitch(player, window.pendingSwitch);
+            case "switch-cancel" -> calls.cancelSwitch(player, window.pendingSwitch);
+            case "plasmo-groups" -> window.catalogue = plasmoGroups.catalogue(player);
+            case "plasmo-back" -> window.catalogue = null;
+            case "plasmo-browse" -> player.performCommand("groups browse");
+            case "plasmo-leave" -> {
+                if (window.catalogue != null && window.catalogue.rows().stream().anyMatch(PlasmoGroups.Row::current)) {
+                    player.performCommand("groups leave");
+                }
+            }
             case "chats" -> {
                 owner.close(event.player(), window.session);
                 messenger.open(player);
                 return;
             }
             case "group" -> command(player, "group");
+            case "mic" -> command(player, "mic");
+            case "voice-devices" -> player.sendMessage(word(player, "Открой настройки аудио ExpertBridge в меню клиента.",
+                    "Open audio settings in the ExpertBridge client menu."));
             case "watch" -> { if (!window.picker && window.videoChannel != null) window.viewingVideo = !window.viewingVideo; }
             case "accept" -> command(player, "accept");
             case "decline" -> command(player, "decline");
@@ -178,6 +204,17 @@ public final class CallPanel implements AutoCloseable {
             case "back" -> { window.picker = false; window.search = ""; }
             case "find" -> window.search = Dev38MessengerLayout.limit(event.value().strip(), 32);
             default -> {
+                if (window.catalogue != null && event.key().startsWith("plasmo-join-")) {
+                    if (current.id() != null) {
+                        player.sendMessage(word(player, "Сначала выйди из звонка ExpertChat.", "Leave the ExpertChat call first."));
+                    } else {
+                        try { plasmoGroups.join(player, UUID.fromString(event.key().substring(12))); }
+                        catch (IllegalArgumentException invalid) { return; }
+                    }
+                    refreshView(player, window);
+                    update(player, window);
+                    return;
+                }
                 if (!window.picker || !event.key().startsWith("person-")) return;
                 var key = event.key().substring("person-".length());
                 var choice = window.invitees.stream().filter(name -> name.equalsIgnoreCase(key)).findFirst();
@@ -202,6 +239,8 @@ public final class CallPanel implements AutoCloseable {
     }
 
     private UiDocument document(Player player, Window window) {
+        if (window.pendingSwitch != null) return switchDocument(player);
+        if (window.catalogue != null) return groupDocument(player, window);
         var room = window.room;
         if (room.id() == null && !room.invited() && !window.picker) return idleDocument(player, window);
         int bodyHeight = Math.clamp(room.participants().size() * 29, 8, 87);
@@ -212,7 +251,8 @@ public final class CallPanel implements AutoCloseable {
         boolean showVideo = !window.picker && window.viewingVideo && window.videoChannel != null;
         if (showVideo) bodyHeight = Math.min(bodyHeight, 58);
         boolean showShare = !window.picker && window.videoControls;
-        int height = bodyHeight + 44 + (showVideo ? 96 : 0) + (showShare ? 18 : 0);
+        boolean showMicrophone = room.id() != null && !window.picker;
+        int height = bodyHeight + 44 + (showVideo ? 96 : 0) + (showShare ? 18 : 0) + (showMicrophone ? 17 : 0);
         var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
                 .text(word(player, "Звонки", "Calls")).tooltip(COMPACT_WINDOW)
                 .presentation(messenger.presentation(player));
@@ -239,7 +279,7 @@ public final class CallPanel implements AutoCloseable {
                     .liveVideo(new UiLiveVideo(window.videoChannel, null, window.canFloatVideo)).build());
         }
         if (showShare) {
-            root.add(UiNodes.node("share-video", LIVE_VIDEO).at(8, height - 38).size(WIDTH - 16, 18)
+            root.add(UiNodes.node("share-video", LIVE_VIDEO).at(8, height - (showMicrophone ? 55 : 38)).size(WIDTH - 16, 18)
                     .tooltip(UiLiveVideo.SHARE_BUTTON).liveVideo(new UiLiveVideo(window.videoChannel)).build());
         }
         if (window.picker) {
@@ -276,6 +316,18 @@ public final class CallPanel implements AutoCloseable {
             root.add(UiNodes.node("call-roster", PANEL).size(WIDTH, height).add(roster.build()).build());
         }
         var controls = UiNodes.node("call-controls", ROW).at(8, height - 19).size(WIDTH - 16, 16);
+        if (showMicrophone) {
+            root.add(UiNodes.node("mic", BUTTON).at(8, height - 36).size(116, 15)
+                    .text(room.microphoneEnabled() ? word(player, "Микрофон включён", "Call microphone on")
+                            : word(player, "Микрофон выключен", "Call microphone off"))
+                    .tooltip(word(player, "Передача голоса в этот звонок", "Voice transmission to this call"))
+                    .action(action("mic")).build());
+            if (window.nativeAudioChannel != null) {
+                root.add(UiNodes.node("voice-devices", BUTTON).at(128, height - 36).size(82, 15)
+                        .text(word(player, "Устройства", "Devices")).tooltip("bridge.voice-devices/1")
+                        .action(action("voice-devices")).build());
+            }
+        }
         if (window.picker) controls.add(button("back", word(player, "Назад", "Back"), 64));
         else if (room.invited()) controls.add(
                 UiNodes.node("accept", BUTTON).size(90, 15).buttonState(true)
@@ -291,6 +343,17 @@ public final class CallPanel implements AutoCloseable {
         return new UiDocument(PAGE, schema, root.add(controls.build()).build());
     }
 
+    private UiDocument switchDocument(Player player) {
+        var root = UiNodes.node("call-root", PANEL).size(WIDTH, 55)
+                .text(word(player, "Переключение звонка", "Switch call")).tooltip(COMPACT_WINDOW)
+                .presentation(messenger.presentation(player));
+        root.add(text("switch-prompt", word(player, "Перейти в другой звонок?", "Switch to the other call?"), 8, 8, WIDTH - 16, 13),
+                UiNodes.node("switch-controls", ROW).at(8, 29).size(WIDTH - 16, 16)
+                        .add(button("switch-cancel", word(player, "Остаться", "Stay"), 78),
+                                button("switch-confirm", word(player, "Перейти", "Switch"), 78)).build());
+        return new UiDocument(PAGE, 33, root.build());
+    }
+
     private UiDocument idleDocument(Player player, Window window) {
         var style = messenger.presentation(player);
         var handset = new UiCanvas.Mark("handset", UiCanvas.Shape.PATH, List.of(
@@ -299,7 +362,7 @@ public final class CallPanel implements AutoCloseable {
                 new UiCanvas.Point(.85, .70), new UiCanvas.Point(.69, .57), new UiCanvas.Point(.58, .66),
                 new UiCanvas.Point(.39, .47), new UiCanvas.Point(.45, .35), new UiCanvas.Point(.29, .15)
         ), 0, .096, style.theme().interactive(), UiCanvas.Motion.STILL);
-        var root = UiNodes.node("call-root", PANEL).size(IDLE_WIDTH, 41)
+        var root = UiNodes.node("call-root", PANEL).size(IDLE_WIDTH, 60)
                 .text(word(player, "Звонки", "Calls")).tooltip(COMPACT_WINDOW).presentation(style);
         root.add(
                 UiNodes.node("call-icon", CANVAS).at(4, 0).size(15, 15)
@@ -308,10 +371,44 @@ public final class CallPanel implements AutoCloseable {
                 UiNodes.node("start-direct", BUTTON).at(4, 21).size(86, 17).buttonState(true)
                         .text(word(player, "Позвонить", "Call a player")).action(action("start-direct")).build(),
                 UiNodes.node("group", BUTTON).at(96, 21).size(86, 17)
-                        .text(word(player, "Создать группу", "Start group")).action(action("group")).build());
+                        .text(word(player, "Создать группу", "Start group")).action(action("group")).build(),
+                UiNodes.node("plasmo-groups", BUTTON).at(4, 41).size(178, 15)
+                        .text(word(player, "Голосовые группы Plasmo", "Plasmo voice groups")).action(action("plasmo-groups")).build());
         if (!window.fromMessenger) root.add(UiNodes.node("chats", BUTTON).at(139, 0).size(43, 15)
                 .text(word(player, "‹ Чаты", "‹ Chats")).action(action("chats")).build());
         return new UiDocument(PAGE, 33, root.build());
+    }
+
+    private UiDocument groupDocument(Player player, Window window) {
+        var catalogue = window.catalogue;
+        int height = 134;
+        var root = UiNodes.node("call-root", PANEL).size(WIDTH, height)
+                .text(word(player, "Группы Plasmo Voice", "Plasmo Voice groups"))
+                .tooltip(COMPACT_WINDOW).presentation(messenger.presentation(player));
+        var list = UiNodes.node("plasmo-list", SCROLL).at(8, 24).size(WIDTH - 16, 86);
+        if (catalogue.rows().isEmpty()) {
+            String label = switch (catalogue.status()) {
+                case READY -> word(player, "Доступных групп нет", "No groups available");
+                case OFFLINE -> word(player, "Нужны Plasmo Voice и pv-addon-groups", "Plasmo Voice and pv-addon-groups required");
+                case COMMANDS_ONLY -> word(player, "Список доступен в /groups", "Browse groups with /groups");
+            };
+            list.add(text("plasmo-status", label, 0, 0, WIDTH - 16, 18));
+        }
+        for (var entry : catalogue.rows()) {
+            String group = (entry.current() ? "✓ " : "") + Dev38MessengerLayout.limit(entry.label(), 26);
+            String key = "plasmo-join-" + entry.id();
+            list.add(UiNodes.node(key, BUTTON).size(WIDTH - 24, 16).text(group).tooltip(entry.label())
+                    .enabled(!entry.current()).action(action("plasmo-join")).build());
+        }
+        root.add(list.build());
+        var actions = UiNodes.node("plasmo-controls", ROW).at(8, height - 19).size(WIDTH - 16, 16)
+                .add(button("plasmo-back", word(player, "Назад", "Back"), 53));
+        if (catalogue.status() == PlasmoGroups.Status.COMMANDS_ONLY) {
+            actions.add(button("plasmo-browse", word(player, "Открыть список", "Browse groups"), 108));
+        } else if (catalogue.rows().stream().anyMatch(PlasmoGroups.Row::current)) {
+            actions.add(button("plasmo-leave", word(player, "Выйти из группы", "Leave group"), 108));
+        }
+        return new UiDocument(PAGE, 33, root.add(actions.build()).build());
     }
 
     private static UiDocument.Node button(String id, String label, int width) {

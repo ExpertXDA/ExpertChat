@@ -32,7 +32,9 @@ final class Dev38MessengerLayout {
     private static final String BUBBLE_SIDES = "bridge.measured/bubbles/1:";
     private static final int MAX_FEED_HEIGHT = 115;
     private static final int DRAFT_HEIGHT = 20;
-    private static final int ATTACHMENT_HEIGHT = 64;
+    // Keep the composer preview compact enough for the smallest supported
+    // viewport; the native attachment control still exposes its full hitbox.
+    private static final int ATTACHMENT_HEIGHT = 44;
     private static final int STICKER_HEIGHT = 72;
     private static final int EXPRESSION_TABS_HEIGHT = 16;
     private static final int COLUMN_GAP = 4;
@@ -67,16 +69,18 @@ final class Dev38MessengerLayout {
             status = view.edit != null ? word(player, "Редактирование сообщения", "Editing message")
                     : word(player, "Ответ на сообщение", "Replying to a message");
         }
+        String callSummary = backend.callSummary(player);
+        int callHeight = callSummary == null || callSummary.isBlank() ? 0 : 16;
         int composerHeight = picker && selected.writable() ? DRAFT_HEIGHT + 4 + pickerHeight(view) : DRAFT_HEIGHT;
         int statusHeight = status.isEmpty() ? 0 : 24;
-        int feedHeight = Math.clamp(172 - 34 - composerHeight - statusHeight, 20, feedHeight(rows));
-        int height = 34 + feedHeight + composerHeight + statusHeight;
+        int feedHeight = Math.clamp(172 - 34 - composerHeight - statusHeight - callHeight, 20, feedHeight(rows));
+        int height = 34 + feedHeight + composerHeight + statusHeight + callHeight;
         boolean viewport = viewportAvailable.test(player);
         var root = UiNodes.node("root", COLUMN).size(WIDTH, height).text("ExpertChat")
                 .tooltip(viewport ? UiDocument.VIEWPORT_WINDOW : FLAT_WINDOW).presentation(style(player));
         root.add(UiNodes.node("workspace", ROW).size(WIDTH, height).tooltip(viewport ? UiDocument.GROW : "")
                 .add(sidebar(player, view, conversations, selected, height),
-                        thread(player, view, selected, rows, feedHeight, status, reply, picker, viewport)).build());
+                        thread(player, view, selected, rows, feedHeight, status, reply, picker, viewport, callSummary)).build());
         return new UiDocument(MESSENGER, viewport ? Math.min(view.schema, UiDocument.SCHEMA) : 33, root.build());
     }
 
@@ -133,10 +137,17 @@ final class Dev38MessengerLayout {
     }
 
     private UiDocument.Node thread(Player player, Window view, Conversation selected, List<MeasuredList.Row> rows,
-                                   int feedHeight, String status, boolean reply, boolean picker, boolean viewport) {
+                                   int feedHeight, String status, boolean reply, boolean picker, boolean viewport,
+                                   String callSummary) {
         String title = title(player, selected);
-        var pane = UiNodes.node("thread", COLUMN).size(THREAD, 172).tooltip(viewport ? UiDocument.GROW : "")
-                .add(surface("thread-accent", 0, 0, THREAD, 1, color(selected)), threadHeader(player, view, selected, viewport));
+        int callHeight = callSummary == null || callSummary.isBlank() ? 0 : 16;
+        var pane = UiNodes.node("thread", COLUMN).size(THREAD, 172 + callHeight).tooltip(viewport ? UiDocument.GROW : "");
+        if (callHeight != 0) {
+            pane.add(UiNodes.node("active-call", BUTTON).size(THREAD, 14).text(callSummary)
+                    .tooltip(word(player, "Открыть активный звонок", "Open active call"))
+                    .action(action("calls")).build());
+        }
+        pane.add(surface("thread-accent", 0, 0, THREAD, 1, color(selected)), threadHeader(player, view, selected, viewport));
         var sides = new StringBuilder(BUBBLE_SIDES);
         var viewer = player.getUniqueId();
         for (Row row : view.rows) sides.append(viewer.equals(row.authorId()) ? '1' : '0');
@@ -155,15 +166,19 @@ final class Dev38MessengerLayout {
     }
 
     private UiDocument.Node threadHeader(Player player, Window view, Conversation selected, boolean viewport) {
-        var info = UiNodes.node("thread-info", COLUMN).size(view.searchOpen ? 105 : 190, 21).insets(0, 0, 0, 0, 2)
+        String call = view.searchOpen ? "" : backend.groupCallAction(player, selected.id());
+        int infoWidth = view.searchOpen ? 105 : call.isEmpty() ? 190 : 126;
+        var info = UiNodes.node("thread-info", COLUMN).size(infoWidth, 21).insets(0, 0, 0, 0, 2)
                 .tooltip(viewport ? UiDocument.GROW : "")
-                .add(text("thread-title", channelMark(selected) + " " + title(player, selected), 210, 10),
-                        text("thread-audience", audience(player, selected), 210, 10));
+                .add(text("thread-title", channelMark(selected) + " " + title(player, selected), infoWidth, 10),
+                        text("thread-audience", audience(player, selected), infoWidth, 10));
         var header = UiNodes.node("thread-header", ROW).size(THREAD, 21).add(info.build());
         if (view.searchOpen) {
             header.add(search("search", view.search, 0, 0, 73, word(player, "Поиск по переписке", "Search messages")),
                     toolArea("search-tools", tool("history-search", 0, 0, "×", word(player, "Закрыть поиск", "Close search"))));
         } else {
+            if (!call.isEmpty()) header.add(UiNodes.node("conversation-call", BUTTON).size(70, 14)
+                    .text(call).action(action("conversation-call")).build());
             header.add(toolArea("search-tools", tool("history-search", 0, 0, "⌕", word(player, "Поиск по переписке", "Search messages"))));
         }
         return header.build();
@@ -529,25 +544,54 @@ final class Dev38MessengerLayout {
         var visible = matches.subList(page * pageSize, Math.min(matches.size(), (page + 1) * pageSize));
         int listHeight = Math.clamp(visible.size() * 18 - 4, 17, 103);
         int footer = 45 + listHeight;
-        var root = UiNodes.node("root", PANEL).size(width, footer + 22)
-                .text(word(player, "Новый диалог", "New conversation")).tooltip(FLAT_WINDOW).presentation(style(player))
-                .add(panel("direct-surface", 0, 0, width, footer + 22),
+        int height = footer + 39;
+        var root = UiNodes.node("root", PANEL).size(width, height)
+                .text(view.pickingGroup ? word(player, "Участники группы", "Group members")
+                        : word(player, "Новый диалог", "New conversation")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("direct-surface", 0, 0, width, height),
                         tool("direct-back", 7, 5, "‹", word(player, "Назад к чатам", "Back to conversations")),
-                        label("direct-title", word(player, "Игроки онлайн", "Players online"), 30, 8, 172, 10),
+                        label("direct-title", word(player, "Игроки онлайн", "Players online"), 30, 8, 98, 10),
                         search("direct-name", view.directName, 7, 24, 214, word(player, "Введи часть ника", "Enter any part of a name")));
+        if (!view.pickingGroup) root.add(UiNodes.node("new-channel", BUTTON).at(133, 5).size(88, 14)
+                .text(word(player, "Новый канал", "New channel")).action(action("new-channel")).build());
         var list = UiNodes.node("direct-list", SCROLL).at(7, 42).size(214, listHeight);
         if (visible.isEmpty()) list.add(text("direct-empty", word(player, "Игроки не найдены", "No players found"), 214, 17));
         for (DirectRecipient peer : visible) {
             String key = "direct-player-" + peer.id();
-            list.add(UiNodes.node(key, ROW).size(214, 14).text(peer.name()).selected(false).action(action("direct-player"))
-                    .add(label(key + "-label", peer.name(), 1, 3, 206, 10)).build());
+            boolean included = view.pickingGroup && view.groupInvitees.contains(peer.id());
+            String name = included ? "✓ " + peer.name() : peer.name();
+            list.add(UiNodes.node(key, ROW).size(214, 14).text(name).selected(included).action(action("direct-player"))
+                    .add(label(key + "-label", name, 1, 3, 206, 10)).build());
         }
         root.add(list.build());
         if (!view.directStatus.isEmpty()) root.add(label("direct-status", view.directStatus, 7, footer, 214, 17));
         else if (pages > 1) root.add(label("direct-count", (page + 1) + " / " + pages, 7, footer + 3, 96, 10));
         if (page > 0) root.add(tool("direct-prev", 184, footer, "‹", word(player, "Назад по списку", "Previous players")));
         if (page + 1 < pages) root.add(tool("direct-next", 204, footer, "›", word(player, "Дальше по списку", "Next players")));
+        root.add(UiNodes.node("new-group", BUTTON).at(7, footer + 19).size(145, 14)
+                .text(view.pickingGroup ? word(player, "Далее · ", "Next · ") + view.groupInvitees.size()
+                        : word(player, "Новый групповой чат", "New group chat"))
+                .enabled(!view.pickingGroup || !view.groupInvitees.isEmpty()).action(action("new-group")).build());
         return new UiDocument(MESSENGER, 33, root.build());
+    }
+
+    UiDocument createChannel(Player player, Window view) {
+        int width = 228;
+        int height = 88;
+        String heading = view.pickingGroup ? word(player, "Новый групповой чат", "New group chat")
+                : word(player, "Новый канал", "New channel");
+        return new UiDocument(MESSENGER, 33, UiNodes.node("root", PANEL).size(width, height)
+                .text(heading).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("new-channel-surface", 0, 0, width, height),
+                        search("new-channel-name", view.channelName, 7, 7, 214, word(player, "Название", "Name")),
+                        label("new-channel-access", word(player, "Вход по приглашению", "Invitation only"), 7, 28, 214, 10),
+                        UiNodes.node("new-channel-back", BUTTON).at(7, 45).size(61, 16)
+                                .text(word(player, "Назад", "Back")).enabled(!view.channelPending).action(action("new-channel-back")).build(),
+                        UiNodes.node("new-channel-submit", BUTTON).at(127, 45).size(94, 16)
+                                .text(word(player, "Создать", "Create")).enabled(!view.channelPending)
+                                .action(action("new-channel-submit")).build(),
+                        label("new-channel-status", view.channelPending ? word(player, "Создаём канал…", "Creating channel…")
+                                : view.channelStatus, 7, 68, 214, 12)).build());
     }
 
     UiDocument card(Player player, List<String> slots, boolean nativeGrid) {

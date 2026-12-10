@@ -59,7 +59,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     static boolean compatible(Plugin candidate) {
         if (candidate == null || !candidate.isEnabled()) return false;
         String version = candidate.getPluginMeta().getVersion();
-        if (version.equals("3.0.0") || version.matches("4\\.0\\.[0-9]{1,4}(-dev\\.[0-9]{1,4})?")) return true;
+        if (version.equals("3.0.0") || version.matches("4\\.[0-9]{1,4}\\.[0-9]{1,4}(-dev\\.[0-9]{1,4})?")) return true;
         if (!version.matches("3\\.0\\.0-dev\\.[0-9]{1,4}")) return false;
         return Integer.parseInt(version.substring(version.lastIndexOf('.') + 1)) >= 38;
     }
@@ -160,6 +160,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         callPanel = new CallPanel(calls, uis, owner, messenger, voiceRoutes(api));
         activity = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             backend.expireActivity();
+            messenger.callChanged();
             callPanel.refresh();
         }, 10L, 10L);
     }
@@ -400,6 +401,11 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     @Override public void selected(Player player) {
         backend.stop(player);
         surface.refresh(player);
+        messenger.channelsChanged();
+    }
+
+    @Override public void channelsChanged() {
+        messenger.channelsChanged();
     }
 
     boolean invite(Player target, UUID invitation, String title, String body, String accept, String decline, int ttlMillis) {

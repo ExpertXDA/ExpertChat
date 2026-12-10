@@ -1,5 +1,9 @@
 # Calls
 
+Call microphone transmission starts off on each join. Use the microphone button or `/call mic on` to allow transmission from your voice client, then use its push-to-talk or voice activation. `/call mic off` keeps incoming audio available. Members of a private group chat share one live call, opened from the conversation header or with `/call chat <id>`.
+
+ExpertBridge 4.0.6 applies server visibility and spectator rules when delivering speech. Managed calls have no distance limit. If `pv-addon-spectator` is installed, Bridge suspends the add-on's spectator rebroadcast, which otherwise sends spectator voice to ordinary players.
+
 [English](calls.en.md) | [Русский](calls.md)
 
 ## ExpertBridge 4
@@ -7,6 +11,14 @@
 Install ExpertBridge 4 on Paper or Leaf 1.21.11 and leave `provider: auto` in `plugins/ExpertChat/calls.yml`. Bridge, Simple Voice Chat and Plasmo Voice clients can join the same call. The official SVC and Plasmo server plugins are optional when you enable Bridge's compatibility listeners. Players control their microphones and volume in their own voice client. The Bridge client asks for microphone access for the current connection.
 
 Use the **Calls** button in the messenger or `/call panel` on a Bridge client to start a group, search for people to invite, or see the roster and active voice providers. `bridge-proximity` enables managed spatial voice as a separate feature. Participants leave that spatial channel while in a private call. `bridge-video` grants video access to compatible clients. The camera and screen picker is in the Bridge audio and video settings. A player authorizes capture on their own client.
+
+Joining another group call while already in a call asks for confirmation. The current call stays connected until you confirm. Microphone transmission starts off in the new call. When using Bridge for voice, **Devices** in the call opens input and output selection, activation settings and a local level check.
+
+### Native voice groups
+
+With Bridge 4.1, the standard Simple Voice Chat **Group** menu lists an active call as `Call` followed by its short ID for authorized members and invitees. This uses Bridge's built-in Simple adapter. Servers running the official Simple server plugin continue using `/call accept` or the ExpertChat panel for private calls. The official group catalogue API cannot target a private entry to selected clients.
+
+With `pv-addon-groups` installed, open **Calls → Plasmo voice groups**. The 2.x API lets ExpertChat list available rooms and join or leave through Plasmo. With 1.x, open the add-on's own `/groups browse` list from this screen. Plasmo handles room settings and permissions.
 
 With a schema 34 Bridge client, select **Video** in your call to watch a shared camera or window. **Hide** closes the viewer and keeps the call connected. To start or stop sharing, use the Bridge audio and video settings.
 

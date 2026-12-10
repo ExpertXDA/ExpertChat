@@ -46,6 +46,7 @@ public final class CallService implements Listener, AutoCloseable {
     private final Map<UUID, Invitation> byInvitee = new HashMap<>();
     private final Map<UUID, Instant> lastInvite = new HashMap<>();
     private final Map<UUID, Recovery> recoveries = new HashMap<>();
+    private final Map<UUID, SwitchRequest> switches = new HashMap<>();
     private final Set<UUID> retiredGroups = new HashSet<>();
     private final CallAllocationLimiter allocations = new CallAllocationLimiter(CallSettings.DEFAULT);
     private CallSettings settings = CallSettings.DEFAULT;
@@ -122,7 +123,7 @@ public final class CallService implements Listener, AutoCloseable {
     public record Participant(UUID id, String name, boolean organizer) {}
 
     public record RoomView(UUID id, boolean group, boolean organizer, boolean invited, String inviter,
-                           List<Participant> participants) {
+                           List<Participant> participants, boolean microphoneEnabled) {
         public RoomView { participants = List.copyOf(participants); }
     }
 
@@ -132,15 +133,32 @@ public final class CallService implements Listener, AutoCloseable {
         if (call == null) {
             Invitation pending = byInvitee.get(id);
             return new RoomView(null, pending != null && pending.group(), false, pending != null,
-                    pending == null ? "" : visibleName(viewer, pending.inviter), List.of());
+                    pending == null ? "" : visibleName(viewer, pending.inviter), List.of(), false);
         }
-        var roster = call.members.keySet().stream().map(member -> {
-            Player player = online(member);
-            boolean visible = player != null && (viewer.canSee(player) || call.members.get(member).moderator());
-            return new Participant(visible ? member : null, visible ? player.getName() : UNKNOWN_MEMBER.localized(viewer),
-                    member.equals(call.organizer));
-        }).toList();
-        return new RoomView(call.id, call.kind == Kind.GROUP, id.equals(call.organizer), false, "", roster);
+        var roster = call.members.keySet().stream().map(this::online)
+                .filter(subject -> visibleParticipant(viewer, subject))
+                .map(subject -> new Participant(subject.getUniqueId(), subject.getName(), subject.getUniqueId().equals(call.organizer)))
+                .toList();
+        return new RoomView(call.id, call.kind == Kind.GROUP, id.equals(call.organizer), false, "", roster,
+                voice.microphoneEnabled(id, call.group));
+    }
+
+    void microphone(Player player, String mode) {
+        ActiveCall call = callOf(player);
+        if (call == null || !eligible(player, true)) return;
+        boolean enabled = switch (mode == null ? "toggle" : mode) {
+            case "on" -> true;
+            case "off" -> false;
+            case "toggle" -> !voice.microphoneEnabled(player.getUniqueId(), call.group);
+            default -> { CallMessages.HELP.send(player); yield voice.microphoneEnabled(player.getUniqueId(), call.group); }
+        };
+        if (!voice.microphone(player.getUniqueId(), call.group, enabled)) {
+            CONNECT_FAILED.send(player);
+        } else if (player.locale().getLanguage().equals("ru")) {
+            player.sendMessage(enabled ? "Передача голоса в звонок включена." : "Передача голоса в звонок выключена.");
+        } else {
+            player.sendMessage(enabled ? "Call microphone enabled." : "Call microphone disabled.");
+        }
     }
 
     public UUID nativeAudioChannel(Player player) {
@@ -182,9 +200,134 @@ public final class CallService implements Listener, AutoCloseable {
         GROUP_STARTED.send(organizer);
     }
 
+    public boolean conversationCallActive(Player player, String conversation) {
+        return policy.groupMember(conversation, player) && conversationCall(conversation) != null;
+    }
+
+    public boolean joinConversationCall(Player player, String conversation) {
+        if (!policy.groupMember(conversation, player)) {
+            NOT_MEMBER.send(player);
+            return false;
+        }
+        ActiveCall call = conversationCall(conversation);
+        if (call != null && call == byMember.get(player.getUniqueId())) return true;
+        ActiveCall previous = byMember.get(player.getUniqueId());
+        if (previous != null) {
+            if (!eligible(player, true)) return false;
+            UUID token = UUID.randomUUID();
+            switches.put(player.getUniqueId(), new SwitchRequest(token.toString(), previous.id, conversation,
+                    call == null ? null : call.id, Instant.now().plusSeconds(20)));
+            boolean ru = player.locale().getLanguage().equals("ru");
+            player.sendMessage(net.kyori.adventure.text.Component.text(ru ? "[Перейти в другой звонок]" : "[Switch to the other call]")
+                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/call switch " + token)));
+            return false;
+        }
+        if (!canStart(player)) return false;
+        if (call != null) {
+            if (call.members.size() >= settings.maxParticipants()) {
+                GROUP_FULL.send(player);
+                return false;
+            }
+            if (!join(call, player)) return failedConversationConnection(player);
+            broadcastForMember(call, JOINED, player.getUniqueId());
+            return true;
+        }
+        var attempt = open(player.getUniqueId(), Kind.GROUP);
+        if (attempt.throttled()) {
+            CALL_COOLDOWN.send(player);
+            return false;
+        }
+        call = attempt.call();
+        if (call == null) return failedConversationConnection(player);
+        call.conversation = conversation;
+        if (!join(call, player)) {
+            finish(call, Outcome.FAILED);
+            return failedConversationConnection(player);
+        }
+        GROUP_STARTED.send(player);
+        return true;
+    }
+
+    public String pendingSwitch(Player player) {
+        UUID id = player.getUniqueId();
+        var request = switches.get(id);
+        if (request == null) return null;
+        var current = byMember.get(id);
+        if (current == null || !current.id.equals(request.from()) || !Instant.now().isBefore(request.expires())) {
+            switches.remove(id, request);
+            return null;
+        }
+        return request.token();
+    }
+
+    public void cancelSwitch(Player player, String token) {
+        if (token != null && token.equals(pendingSwitch(player))) switches.remove(player.getUniqueId());
+    }
+
+    public void confirmSwitch(Player player, String token) {
+        UUID id = player.getUniqueId();
+        SwitchRequest request = switches.get(id);
+        if (request == null || !request.token().equals(token) && !"confirm".equals(token)) return;
+        switches.remove(id);
+        ActiveCall old = byMember.get(id);
+        if (!Instant.now().isBefore(request.expires()) || old == null || !old.id.equals(request.from())
+                || !policy.groupMember(request.conversation(), player) || !eligible(player, true)) return;
+        ActiveCall next = conversationCall(request.conversation());
+        if (request.target() != null && (next == null || !next.id.equals(request.target()))) {
+            CONNECT_FAILED.send(player);
+            return;
+        }
+        boolean created = next == null;
+        if (created) {
+            OpenAttempt attempt = open(id, Kind.GROUP);
+            if (attempt.call() == null) {
+                (attempt.throttled() ? CALL_COOLDOWN : CONNECT_FAILED).send(player);
+                return;
+            }
+            next = attempt.call();
+            next.conversation = request.conversation();
+        }
+        if (next.members.containsKey(id) || next.members.size() >= settings.maxParticipants()) {
+            if (created) finish(next, Outcome.FAILED);
+            GROUP_FULL.send(player);
+            return;
+        }
+        Membership oldMembership = old.members.get(id);
+        boolean moved = false;
+        try {
+            moved = voice.move(id, old.group, next.group);
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.WARNING, "Could not switch voice group", error);
+        }
+        if (!moved) {
+            if (created) finish(next, Outcome.FAILED);
+            CONNECT_FAILED.send(player);
+            return;
+        }
+        removeMember(old, id, false, false, Outcome.COMPLETED, null);
+        next.members.put(id, new Membership(oldMembership.previousGroup(), false));
+        next.everJoined.add(id);
+        byMember.put(id, next);
+        if (created) GROUP_STARTED.send(player);
+        else broadcastForMember(next, JOINED, id);
+    }
+
+    private ActiveCall conversationCall(String conversation) {
+        return calls.values().stream().filter(call -> conversation.equals(call.conversation)).findFirst().orElse(null);
+    }
+
+    private boolean failedConversationConnection(Player player) {
+        CONNECT_FAILED.send(player);
+        return false;
+    }
+
     void inviteToGroup(Player sender, Player target) {
         ActiveCall call = organizedGroup(sender);
         if (call == null || !eligible(sender, true) || !canInvite(sender, target, true)) {
+            return;
+        }
+        if (call.conversation != null && !policy.groupMember(call.conversation, target)) {
+            NOT_MEMBER.send(sender);
             return;
         }
         long reserved = byInvitee.values().stream().filter(invite -> call.id.equals(invite.callId)).count();
@@ -317,8 +460,8 @@ public final class CallService implements Listener, AutoCloseable {
             }
             return;
         }
-        String participants = String.join(", ", call.members.keySet().stream()
-                .map(member -> callName(call, player, member) + (member.equals(call.organizer) ? " ★" : ""))
+        String participants = String.join(", ", room(player).participants().stream()
+                .map(member -> member.name() + (member.organizer() ? " ★" : ""))
                 .toList());
         STATUS.send(player, Duration.between(call.started, Instant.now()).toSeconds(), participants);
     }
@@ -334,7 +477,9 @@ public final class CallService implements Listener, AutoCloseable {
         }
         calls.values().stream().sorted(java.util.Comparator.comparing(call -> call.started)).forEach(call ->
                 ADMIN_ROOM.send(sender, call.id, call.members.keySet().stream()
-                        .map(this::online).filter(Objects::nonNull).map(Player::getName).toList()));
+                        .map(this::online).filter(Objects::nonNull)
+                        .filter(subject -> !(sender instanceof Player viewer) || visibleParticipant(viewer, subject))
+                        .map(Player::getName).toList()));
     }
 
     void adminJoin(Player moderator, String target) {
@@ -350,7 +495,7 @@ public final class CallService implements Listener, AutoCloseable {
         }
         call.members.keySet().forEach(id -> {
             Player member = online(id);
-            if (member != null) ADMIN_JOINING.send(member, moderator.getName());
+            if (member != null && visibleParticipant(member, moderator)) ADMIN_JOINING.send(member, moderator.getName());
         });
         if (join(call, moderator, true)) {
             plugin.getLogger().info("Call moderation join " + moderator.getUniqueId() + " " + call.id);
@@ -552,11 +697,51 @@ public final class CallService implements Listener, AutoCloseable {
             }
             ActiveCall call = new ActiveCall(organizer, kind, group);
             calls.put(call.id, call);
+            try { voice.voiceMenu(group, nativeMenu(call)); }
+            catch (LinkageError olderBridge) {
+                // Calls still work with the previous Bridge API.
+            }
             return new OpenAttempt(call, false);
         } catch (RuntimeException error) {
             plugin.getLogger().log(Level.WARNING, "Could not open a voice group", error);
             return new OpenAttempt(null, false);
         }
+    }
+
+    private dev.expertbridge.api.Multimedia.VoiceMenu nativeMenu(ActiveCall call) {
+        return new dev.expertbridge.api.Multimedia.VoiceMenu() {
+            @Override public String label() { return "Call " + call.id.toString().substring(0, 8); }
+
+            @Override public boolean visible(UUID viewer) {
+                Player player = online(viewer);
+                if (player == null || calls.get(call.id) != call || !player.hasPermission(USER_PERMISSION)) return false;
+                if (joined(viewer)) return true;
+                boolean allowed = call.conversation != null && policy.groupMember(call.conversation, player);
+                Invitation pending = byInvitee.get(viewer);
+                allowed |= pending != null && call.id.equals(pending.callId) && Instant.now().isBefore(pending.expires);
+                return allowed && call.members.keySet().stream().map(CallService.this::online)
+                        .anyMatch(subject -> visibleParticipant(player, subject));
+            }
+
+            @Override public boolean joined(UUID viewer) { return byMember.get(viewer) == call; }
+
+            @Override public boolean join(UUID viewer) {
+                if (joined(viewer)) return true;
+                Player player = online(viewer);
+                if (player == null || !visible(viewer) || byMember.containsKey(viewer)) return false;
+                Invitation pending = byInvitee.get(viewer);
+                if (pending != null && call.id.equals(pending.callId)) accept(player, pending.id.toString());
+                else if (call.conversation != null) joinConversationCall(player, call.conversation);
+                return joined(viewer);
+            }
+
+            @Override public boolean leave(UUID viewer) {
+                Player player = online(viewer);
+                if (player == null || !joined(viewer)) return false;
+                CallService.this.leave(player);
+                return !joined(viewer);
+            }
+        };
     }
 
     private boolean join(ActiveCall call, Player player) {
@@ -565,7 +750,7 @@ public final class CallService implements Listener, AutoCloseable {
 
     private boolean join(ActiveCall call, Player player, boolean moderator) {
         UUID id = player.getUniqueId();
-        if (byMember.containsKey(id)) {
+        if (byMember.containsKey(id) || call.conversation != null && !policy.groupMember(call.conversation, player)) {
             return false;
         }
         VoiceState before = voice.state(id);
@@ -753,6 +938,8 @@ public final class CallService implements Listener, AutoCloseable {
         VoiceState state = voice.state(id);
         if (player == null || !state.connected()) {
             removeMember(call, id, true, true, Outcome.DISCONNECTED, null);
+        } else if (call.conversation != null && !policy.groupMember(call.conversation, player)) {
+            removeMember(call, id, false, true, Outcome.CANCELLED, YOU_LEFT);
         } else if (!call.group.equals(state.group())) {
             removeMember(call, id, false, false, Outcome.COMPLETED, YOU_LEFT);
         } else {
@@ -766,6 +953,7 @@ public final class CallService implements Listener, AutoCloseable {
     @EventHandler(priority = EventPriority.LOWEST)
     public void onQuit(PlayerQuitEvent event) {
         UUID id = event.getPlayer().getUniqueId();
+        switches.remove(id);
         ActiveCall call = byMember.get(id);
         if (call != null) {
             removeMember(call, id, true, true, Outcome.DISCONNECTED, null);
@@ -819,23 +1007,23 @@ public final class CallService implements Listener, AutoCloseable {
     }
 
     private void broadcastForMember(ActiveCall call, CallMessages message, UUID subject) {
+        Player player = online(subject);
         for (UUID id : call.members.keySet()) {
             Player recipient = online(id);
-            if (recipient != null) {
-                message.send(recipient, visibleName(recipient, subject));
+            if (recipient != null && visibleParticipant(recipient, player)) {
+                message.send(recipient, player.getName());
             }
         }
     }
 
     private String visibleName(Player viewer, UUID subject) {
         Player player = online(subject);
-        return player != null && viewer.canSee(player) ? player.getName() : UNKNOWN_MEMBER.localized(viewer);
+        return visibleParticipant(viewer, player) ? player.getName() : UNKNOWN_MEMBER.localized(viewer);
     }
 
-    private String callName(ActiveCall call, Player viewer, UUID id) {
-        var member = call.members.get(id);
-        Player player = online(id);
-        return member != null && member.moderator() && player != null ? player.getName() : visibleName(viewer, id);
+    private boolean visibleParticipant(Player viewer, Player subject) {
+        return subject != null && (viewer.equals(subject) || policy.visible(viewer, subject)
+                && (subject.getGameMode() != org.bukkit.GameMode.SPECTATOR || viewer.getGameMode() == org.bukkit.GameMode.SPECTATOR));
     }
 
     private static final class ActiveCall {
@@ -846,6 +1034,7 @@ public final class CallService implements Listener, AutoCloseable {
         final Instant started = Instant.now();
         final Map<UUID, Membership> members = new LinkedHashMap<>();
         final Set<UUID> everJoined = new HashSet<>();
+        String conversation;
         UUID organizer;
 
         ActiveCall(UUID organizer, Kind kind, UUID group) {
@@ -864,6 +1053,8 @@ public final class CallService implements Listener, AutoCloseable {
 
     private record Membership(UUID previousGroup, boolean moderator) {
     }
+
+    private record SwitchRequest(String token, UUID from, String conversation, UUID target, Instant expires) {}
 
     private record Recovery(UUID callGroup, UUID previousGroup, boolean reconnect, Instant expires) {
     }

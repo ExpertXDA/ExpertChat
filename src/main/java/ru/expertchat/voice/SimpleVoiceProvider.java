@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
     private final Map<UUID, Set<UUID>> groups = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> transmitting = new ConcurrentHashMap<>();
     private final ThreadLocal<Admission> approvedJoin = new ThreadLocal<>();
     private volatile VoicechatServerApi api;
 
@@ -46,6 +47,7 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         registration.registerEvent(VoicechatServerStoppedEvent.class, event -> {
             api = null;
             groups.clear();
+            transmitting.clear();
         });
         registration.registerEvent(JoinGroupEvent.class, this::checkAdmission, Integer.MAX_VALUE);
         registration.registerEvent(StaticSoundPacketEvent.class, this::checkAudioMembership, Integer.MAX_VALUE);
@@ -77,6 +79,7 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         // A plugin can veto SVC group changes. Revoked call members still lose audio immediately.
         if (!SoundPacketEvent.SOURCE_GROUP.equals(event.getSource()) || senderMembers == null
                 || !senderGroup.equals(receiverGroup) || !senderMembers.contains(sender.getPlayer().getUuid())
+                || !senderGroup.equals(transmitting.get(sender.getPlayer().getUuid()))
                 || !senderMembers.contains(receiver.getPlayer().getUuid())) {
             event.cancel();
         }
@@ -150,8 +153,26 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         }
     }
 
-    @Override
-    public void revoke(UUID player, UUID group) {
+    @Override public boolean microphone(UUID player, UUID group, boolean enabled) {
+        Set<UUID> members = groups.get(group);
+        if (members == null || !members.contains(player)) return false;
+        if (enabled) transmitting.put(player, group);
+        else transmitting.remove(player, group);
+        return true;
+    }
+
+    @Override public boolean move(UUID player, UUID from, UUID to) {
+        if (!from.equals(state(player).group()) || !join(player, to)) return false;
+        revoke(player, from);
+        return true;
+    }
+
+    @Override public boolean microphoneEnabled(UUID player, UUID group) {
+        return group.equals(transmitting.get(player));
+    }
+
+    @Override public void revoke(UUID player, UUID group) {
+        transmitting.remove(player, group);
         Set<UUID> members = groups.get(group);
         if (members != null) {
             members.remove(player);
@@ -190,6 +211,7 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
             return true;
         }
         members.clear();
+        transmitting.values().removeIf(group::equals);
         if (current == null || current.getGroup(group) == null || current.removeGroup(group)) {
             groups.remove(group);
             return true;

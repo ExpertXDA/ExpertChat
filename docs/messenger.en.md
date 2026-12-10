@@ -2,7 +2,7 @@
 
 [English](messenger.en.md) | [Русский](messenger.ru.md)
 
-The ExpertChat 1.2.2 messenger requires ExpertBridge 4 on the server and a matching client mod with UI schema 33. Select ExpertChat in the ordinary chat screen or run `/expertchat`. A compatible older Bridge UI can open the history window. Ordinary Minecraft clients use chat and commands.
+The ExpertChat messenger uses ExpertBridge on the server and a client mod with UI schema 33. Select ExpertChat in the ordinary chat screen or run `/expertchat`. A compatible older Bridge UI can open the history window. Ordinary Minecraft clients use chat and commands.
 
 ## Send and find messages
 

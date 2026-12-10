@@ -75,6 +75,7 @@ public final class ExpertChatPlugin extends JavaPlugin {
             getServer().getServicesManager().register(ExpertChatApi.class, chat, this, ServicePriority.Normal);
             Bukkit.getOnlinePlayers().forEach(chat::load);
             calls = CallService.install(this, callPolicy());
+            chat.groupMembershipChanged(calls::recheck);
             if (getConfig().getBoolean("music-discs.enabled", false)
                     && getServer().getPluginManager().isPluginEnabled("ExpertBridge")) {
                 try {
@@ -207,6 +208,14 @@ public final class ExpertChatPlugin extends JavaPlugin {
 
             @Override public boolean proximityMuted(Player player) {
                 return !chat.loaded(player) || chat.restricted(player, Restriction.PROXIMITY_MUTE);
+            }
+
+            @Override public boolean visible(Player viewer, Player subject) {
+                return viewer.canSee(subject) && chat.visible(viewer, subject);
+            }
+
+            @Override public boolean groupMember(String group, Player player) {
+                return chat.canJoinGroupChat(group, player);
             }
 
             @Override public java.util.Set<dev.expertbridge.api.Multimedia.VideoInput> allowedVideoInputs(UUID speaker) {
