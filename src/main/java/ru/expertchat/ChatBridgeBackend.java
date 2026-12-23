@@ -10,6 +10,7 @@ import ru.expertchat.ChatModel.Report;
 import ru.expertchat.api.ExpertChatApi.Content;
 import ru.expertchat.api.ExpertChatApi.Scope;
 import ru.expertchat.bridge.Dev38Messenger;
+import ru.expertchat.bridge.AuroraHudLayout;
 import ru.expertchat.media.MediaService;
 import ru.expertchat.voice.CallService;
 
@@ -29,7 +30,8 @@ import java.util.function.Consumer;
 final class ChatBridgeBackend implements Dev38Messenger.Backend {
     private static final Set<String> REACTIONS = Set.of("👍", "👎", "❤️", "😂", "🎉", "🔥", "😮", "😢", "+1", "-1");
     private static final Set<String> BOOLEANS = Set.of("mentions", "notifications", "calls", "groupcalls", "typing",
-            "showtyping", "gifautoplay", "showimages", "reducedmotion", "blur", "glass", "motion");
+            "showtyping", "gifautoplay", "showimages", "reducedmotion", "blur", "glass", "motion",
+            "compacthud", "callhud", "directnotices", "noticepreview", "donotdisturb", "privatemessages", "presence");
     private final ChatService chat;
     private final MediaService media;
     private final CallService calls;
@@ -100,7 +102,7 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         for (ChatStorage.DirectPeer peer : chat.directPeers(player)) {
             String id = ChatModel.direct(player.getUniqueId(), peer.player());
             if (chat.canReadDestination(player, id)) {
-                result.add(new Dev38Messenger.Conversation(id, peer.name(), writable(player, id), true, -1, ""));
+                result.add(new Dev38Messenger.Conversation(id, peer.name(), writable(player, id), true, -1, "", peer.player()));
             }
         }
         return List.copyOf(result);
@@ -113,9 +115,138 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
 
     @Override public String selectedConversation(Player player) { return chat.selected(player).id(); }
 
+    @Override public List<String> pinnedConversations(Player player) {
+        return chat.preferences(player).get("pinned-conversations", "").lines().filter(key -> !key.isBlank()).limit(32).toList();
+    }
+
+    @Override public CompletionStage<Boolean> pinConversation(Player player, String destination, boolean pinned) {
+        if (!chat.canReadDestination(player, destination)) return CompletableFuture.completedFuture(false);
+        var entries = new ArrayList<>(pinnedConversations(player));
+        entries.remove(destination);
+        if (pinned) {
+            if (entries.size() >= 32) return CompletableFuture.completedFuture(false);
+            entries.addFirst(destination);
+        }
+        return chat.savePreference(player, "pinned-conversations", String.join("\n", entries));
+    }
+
     @Override public List<Dev38Messenger.DirectRecipient> directRecipients(Player player) {
-        return Bukkit.getOnlinePlayers().stream().filter(peer -> chat.directAllowed(player, peer))
+        return Bukkit.getOnlinePlayers().stream().filter(peer -> chat.directAllowed(player, peer) && chat.preferences(peer).on("presence", true))
                 .map(peer -> new Dev38Messenger.DirectRecipient(peer.getUniqueId(), peer.getName())).toList();
+    }
+
+    @Override public List<Dev38Messenger.DirectRecipient> blockedPlayers(Player player) {
+        return chat.preferences(player).ignored().stream().map(ChatBridgeBackend::recipient)
+                .sorted(java.util.Comparator.comparing(Dev38Messenger.DirectRecipient::name, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(Dev38Messenger.DirectRecipient::id)).toList();
+    }
+
+    @Override public void setBlocked(Player player, UUID target, boolean blocked) {
+        if (chat.ignores(player, target) != blocked) chat.toggleIgnore(player, target, recipient(target).name());
+    }
+
+    @Override public Dev38Messenger.PeerProfile profile(Player player, UUID peer, String name) {
+        if (player.getUniqueId().equals(peer) || chat.ignores(player, peer)) return null;
+        var online = Bukkit.getPlayer(peer);
+        if (online != null && !chat.visible(player, online)) return null;
+        boolean present = online != null && chat.preferences(online).on("presence", true);
+        String title = present ? PlainTextComponentSerializer.plainText().serialize(online.displayName()) : "";
+        var recipient = new Dev38Messenger.DirectRecipient(peer, present ? online.getName() : name);
+        return new Dev38Messenger.PeerProfile(recipient, present, present && online.isOp(), title.equals(recipient.name()) ? "" : title,
+                present && chat.directAllowed(player, online), present && callsAvailable(player) && online.hasPermission("expertchat.call")
+                        && chat.preferences(online).on("calls", true) && !chat.ignores(online, player.getUniqueId()),
+                chat.conversationMuted(player, ChatModel.direct(player.getUniqueId(), peer)));
+    }
+
+    @Override public Dev38Messenger.GroupProfile groupProfile(Player player, String destination) {
+        UUID owner = chat.spaceOwner(player, destination);
+        var channel = chat.channel(destination);
+        if (owner == null || channel == null || !chat.canReadDestination(player, destination)) return null;
+        var members = chat.spaceMembers(player, destination).stream().map(ChatBridgeBackend::recipient)
+                .sorted(java.util.Comparator.comparing(Dev38Messenger.DirectRecipient::name, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+        return new Dev38Messenger.GroupProfile(channel.label(), chat.spaceDescription(player, destination), recipient(owner),
+                recipient(chat.spaceAvatar(player, destination)), members, chat.spaceModerators(player, destination),
+                player.getUniqueId().equals(owner), chat.conversationMuted(player, destination));
+    }
+
+    @Override public List<Dev38Messenger.DirectRecipient> groupInviteCandidates(Player player, String destination) {
+        UUID owner = chat.spaceOwner(player, destination);
+        if (owner == null || !owner.equals(player.getUniqueId()) && !chat.spaceModerators(player, destination).contains(player.getUniqueId()))
+            return List.of();
+        return Bukkit.getOnlinePlayers().stream().filter(candidate -> !chat.isSpaceMember(destination, candidate.getUniqueId())
+                        && candidate.hasPermission("expertchat.use") && chat.visible(player, candidate))
+                .sorted(java.util.Comparator.comparing(Player::getName, String.CASE_INSENSITIVE_ORDER)).limit(100)
+                .map(candidate -> new Dev38Messenger.DirectRecipient(candidate.getUniqueId(), candidate.getName())).toList();
+    }
+
+    @Override public CompletionStage<Boolean> manageGroup(Player player, String destination, Dev38Messenger.GroupOperation operation, UUID target) {
+        if (!chat.canReadDestination(player, destination) || chat.spaceOwner(player, destination) == null)
+            return CompletableFuture.completedFuture(false);
+        return switch (operation) {
+            case INVITE -> target == null ? CompletableFuture.completedFuture(false)
+                    : chat.inviteSpace(player, destination, Bukkit.getPlayer(target));
+            case LEAVE -> chat.leaveSpace(player, destination);
+            case DELETE -> chat.deleteSpace(player, destination);
+            case KICK -> target == null ? CompletableFuture.completedFuture(false) : chat.kickSpace(player, destination, target);
+            case TRANSFER -> target == null ? CompletableFuture.completedFuture(false) : chat.transferSpace(player, destination, target);
+            case PROMOTE, DEMOTE -> target == null ? CompletableFuture.completedFuture(false)
+                    : chat.moderateSpace(player, destination, target, operation == Dev38Messenger.GroupOperation.PROMOTE);
+        };
+    }
+
+    @Override public CompletionStage<Boolean> saveGroupProfile(Player player, String destination, String label, String description, UUID avatar) {
+        return chat.updateSpaceProfile(player, destination, label, description, avatar);
+    }
+
+    @Override public CompletionStage<Dev38Messenger.GalleryPoint> latestGallery(Player player, String destination) {
+        return chat.canReadDestination(player, destination) ? chat.latestGalleryMessage(player, destination)
+                .thenApply(message -> edgeImage(message, true)) : CompletableFuture.completedFuture(null);
+    }
+
+    @Override public CompletionStage<Dev38Messenger.Page> collection(Player player, String destination, String cursor, boolean files) {
+        if (!chat.canReadDestination(player, destination)) return CompletableFuture.completedFuture(emptyPage());
+        ChatStorage.Cursor key = decode(cursor);
+        int limit = files ? 4 : 12;
+        UUID viewer = player.getUniqueId();
+        var request = files ? chat.storage.sharedFiles(viewer, destination, key, limit + 1)
+                : chat.storage.pinnedMessages(viewer, destination, key, limit + 1);
+        return request.thenCompose(messages -> chat.main(() -> {
+            if (!player.isOnline() || !chat.canReadDestination(player, destination)) return emptyPage();
+            List<Message> raw = messages.subList(0, Math.min(limit, messages.size()));
+            String next = messages.size() > limit ? encode(raw.getLast()) : "";
+            return new Dev38Messenger.Page(raw.stream().filter(message -> chat.canReadNow(player, message, true))
+                    .map(message -> row(message, "")).toList(), next, "");
+        }));
+    }
+
+    @Override public CompletionStage<List<Dev38Messenger.SearchHit>> searchMessages(Player player, String filter) {
+        if (filter.length() < 3 || filter.length() > 96) return CompletableFuture.completedFuture(List.of());
+        var byId = new HashMap<String, String>();
+        for (var entry : conversations(player)) byId.put(entry.id(), entry.label());
+        var destinations = byId.keySet().stream().sorted().limit(240).toList();
+        return chat.storage.searchMessages(player.getUniqueId(), destinations, filter, 24).thenCompose(found -> chat.main(() -> {
+            if (!player.isOnline()) return List.of();
+            return found.stream().filter(message -> chat.canReadNow(player, message, true))
+                    .map(message -> new Dev38Messenger.SearchHit(message.destination(), byId.get(message.destination()), row(message, "")))
+                    .toList();
+        }));
+    }
+
+    private static Dev38Messenger.DirectRecipient recipient(UUID id) {
+        String name = Bukkit.getOfflinePlayer(id).getName();
+        return new Dev38Messenger.DirectRecipient(id, name == null ? id.toString() : name);
+    }
+
+    @Override public boolean callPeer(Player player, UUID peer) {
+        var online = Bukkit.getPlayer(peer);
+        return online != null && callsAvailable(player) && online.getName().matches("[a-zA-Z0-9_]{1,16}")
+                && player.performCommand("expertchat:call player " + online.getName());
+    }
+
+    @Override public CompletionStage<Boolean> muteConversation(Player player, String destination, boolean muted) {
+        return chat.canReadDestination(player, destination) ? chat.savePreference(player, ChatService.conversationMuteKey(destination),
+                Boolean.toString(muted)) : CompletableFuture.completedFuture(false);
     }
 
     @Override public String openDirect(Player player, UUID recipient) {
@@ -125,7 +256,8 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         return ChatModel.direct(player.getUniqueId(), peer.getUniqueId());
     }
 
-    @Override public CompletionStage<Dev38Messenger.Page> history(Player player, String destination, String filter, String cursor,
+    @Override public CompletionStage<Dev38Messenger.Page> history(Player player, String destination, String filter,
+                                                                   Dev38Messenger.HistoryFilter historyFilter, String cursor,
                                                                    boolean before, int requested) {
         if (!chat.canReadDestination(player, destination) || filter.length() > 160 || requested < 1) {
             return CompletableFuture.completedFuture(emptyPage());
@@ -139,7 +271,8 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         }
         boolean older = key == null || before;
         UUID viewer = player.getUniqueId();
-        return chat.storage.history(viewer, destination, key, older, filter.strip(), limit + 1)
+        var bounds = new ChatStorage.HistoryBounds(historyFilter.author(), historyFilter.since(), historyFilter.until(), historyFilter.kind());
+        return chat.storage.history(viewer, destination, key, older, filter.strip(), limit + 1, bounds)
                 .thenCompose(found -> {
                     List<Message> rows = new ArrayList<>(found.subList(0, Math.min(limit, found.size())));
                     if (older) Collections.reverse(rows);
@@ -178,7 +311,32 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         return new Dev38Messenger.Row(record.id(), record.author(), record.authorName(), preview(record),
                 Instant.ofEpochMilli(record.created()), record.attachment(), record.kind().name(),
                 record.reply(), Math.max(Math.max(record.created(), record.edited()), versions.getOrDefault(record.id(), 0L)),
-                reactions, record.pinned());
+                reactions, record.pinned(), record.media().stream().map(item -> new Dev38Messenger.Attachment(item.id(), item.kind().name())).toList());
+    }
+
+    @Override public CompletionStage<Dev38Messenger.GalleryFrame> gallery(Player player, String destination, Dev38Messenger.GalleryPoint point) {
+        return chat.visibleRecord(player, point.message(), false).thenCompose(message -> {
+            if (message == null || !message.destination().equals(destination)) return CompletableFuture.completedFuture(null);
+            var images = galleryImages(message);
+            int index = images.indexOf(point);
+            if (index < 0) return CompletableFuture.completedFuture(null);
+            var previous = index > 0 ? CompletableFuture.completedFuture(images.get(index - 1))
+                    : chat.adjacentGalleryMessage(player, message, true).thenApply(candidate -> edgeImage(candidate, true));
+            var next = index + 1 < images.size() ? CompletableFuture.completedFuture(images.get(index + 1))
+                    : chat.adjacentGalleryMessage(player, message, false).thenApply(candidate -> edgeImage(candidate, false));
+            return previous.thenCombine(next, (left, right) -> new Dev38Messenger.GalleryFrame(point, left, right, message.text()));
+        });
+    }
+
+    private static Dev38Messenger.GalleryPoint edgeImage(Message message, boolean last) {
+        if (message == null) return null;
+        var images = galleryImages(message);
+        return images.isEmpty() ? null : last ? images.getLast() : images.getFirst();
+    }
+
+    private static List<Dev38Messenger.GalleryPoint> galleryImages(Message message) {
+        return message.media().stream().filter(item -> item.kind() == Content.IMAGE || item.kind() == Content.GIF || item.kind() == Content.STICKER)
+                .map(item -> new Dev38Messenger.GalleryPoint(message.id(), item.id())).toList();
     }
 
     private static Dev38Messenger.Page emptyPage() { return new Dev38Messenger.Page(List.of(), "", ""); }
@@ -280,6 +438,17 @@ final class ChatBridgeBackend implements Dev38Messenger.Backend {
         if (key.equals("theme") && Set.of("dark", "light").contains(value)
                 || key.equals("quality") && Set.of("low", "balanced", "high").contains(value)
                 || key.equals("accent") && value.matches("#[0-9a-fA-F]{6}")
+                || key.equals("hudanchor") && Set.of("TOP_LEFT", "TOP_RIGHT", "BOTTOM_RIGHT").contains(value)
+                || key.equals("callhudanchor") && Set.of("TOP_LEFT", "TOP_RIGHT", "BOTTOM_RIGHT").contains(value)
+                || key.equals("hudopacity") && Set.of("60", "80", "100").contains(value)
+                || key.equals("noticetime") && Set.of("3000", "5000", "8000").contains(value)
+                || key.equals("shadowstrength") && Set.of("20", "45", "70").contains(value)
+                || key.equals("uiopacity") && Set.of("70", "91", "100").contains(value)
+                || key.equals("uiscale") && Set.of("80", "90", "100", "110", "120").contains(value)
+                || key.equals("density") && Set.of("compact", "standard", "comfortable").contains(value)
+                || key.equals("textsize") && Set.of("small", "standard", "large").contains(value)
+                || key.equals(AuroraHudLayout.PREFERENCE) && (value.isEmpty() || AuroraHudLayout.parse(value).isPresent())
+                || key.equals("noticevolume") && Set.of("0", "30", "60", "100").contains(value)
                 || BOOLEANS.contains(key) && Set.of("true", "false").contains(value)) {
             return chat.savePreference(player, key, value);
         }

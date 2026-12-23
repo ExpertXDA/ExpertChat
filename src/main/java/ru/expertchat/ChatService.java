@@ -79,11 +79,17 @@ final class ChatService implements ExpertChatApi, Listener {
         final Channel channel;
         final UUID owner;
         final Set<UUID> members;
+        final Set<UUID> moderators;
+        final String description;
+        final UUID avatar;
 
-        UserSpace(Channel channel, UUID owner, Set<UUID> members) {
+        UserSpace(Channel channel, UUID owner, Set<UUID> members, String description, UUID avatar, Set<UUID> moderators) {
             this.channel = channel;
             this.owner = owner;
             this.members = new HashSet<>(members);
+            this.moderators = Set.copyOf(moderators);
+            this.description = description;
+            this.avatar = avatar;
         }
     }
     private record Draft(String text, CardType cardType, ItemStack[] items) {}
@@ -152,6 +158,8 @@ final class ChatService implements ExpertChatApi, Listener {
 
     ChatConfig config() { return config; }
     void presentation(ChatPresentation next) { presentation = next; }
+
+    CompletableFuture<List<ru.expertchat.voice.CallHistoryEntry>> callHistory(UUID viewer) { return storage.callHistory(viewer); }
     void groupMembershipChanged(Runnable listener) { groupMembershipChanged = listener; }
     void config(ChatConfig next) {
         for (Channel configured : next.channels().values()) {
@@ -227,6 +235,39 @@ final class ChatService implements ExpertChatApi, Listener {
     }
 
     boolean ignores(Player viewer, UUID other) { return preferences(viewer).ignored().contains(other); }
+
+    boolean conversationMuted(Player viewer, String destination) {
+        return preferences(viewer).on(conversationMuteKey(destination), false);
+    }
+
+    static String conversationMuteKey(String destination) { return "mute:" + destination; }
+
+    UUID spaceOwner(Player viewer, String id) {
+        UserSpace space = spaces.get(id);
+        return space != null && space.members.contains(viewer.getUniqueId()) ? space.owner : null;
+    }
+
+    Set<UUID> spaceModerators(Player viewer, String id) {
+        return spaceOwner(viewer, id) == null ? Set.of() : spaces.get(id).moderators;
+    }
+
+    List<UUID> spaceMembers(Player viewer, String id) {
+        UserSpace space = spaces.get(id);
+        return space == null || !space.members.contains(viewer.getUniqueId()) ? List.of()
+                : space.members.stream().filter(member -> {
+                    Player online = Bukkit.getPlayer(member);
+                    return online == null || visible(viewer, online);
+                }).toList();
+    }
+
+    String spaceDescription(Player viewer, String id) { return spaceOwner(viewer, id) == null ? "" : spaces.get(id).description; }
+
+    UUID spaceAvatar(Player viewer, String id) {
+        UUID owner = spaceOwner(viewer, id);
+        if (owner == null) return null;
+        UUID avatar = spaces.get(id).avatar;
+        return avatar == null ? owner : avatar;
+    }
     List<ChatStorage.DirectPeer> directPeers(Player player) { return loaded(player) ? session(player).directPeers : List.of(); }
 
     void refreshDirectPeers(Player player) {
@@ -331,7 +372,7 @@ final class ChatService implements ExpertChatApi, Listener {
         if (PRIVATE_CHANNEL_ID.matcher(saved.id()).matches()) {
             Channel channel = new Channel(saved.id(), saved.label(), "#", Scope.CUSTOM, "global", 0,
                     Map.of(), Set.of(), "", "", "", java.util.EnumSet.allOf(Content.class), 0, 0, true);
-            spaces.put(saved.id(), new UserSpace(channel, saved.owner(), saved.members()));
+            spaces.put(saved.id(), new UserSpace(channel, saved.owner(), saved.members(), saved.description(), saved.avatar(), saved.moderators()));
         }
     }
 
@@ -409,6 +450,13 @@ final class ChatService implements ExpertChatApi, Listener {
     CompletableFuture<Boolean> renameSpace(Player player, String id, String label) {
         if (!validSpaceLabel(label)) return CompletableFuture.completedFuture(false);
         return refreshSpaces(storage.renameSpace(id, player.getUniqueId(), label.strip()));
+    }
+
+    CompletableFuture<Boolean> updateSpaceProfile(Player player, String id, String label, String description, UUID avatar) {
+        if (!player.getUniqueId().equals(spaceOwner(player, id)) || !validSpaceLabel(label)
+                || description.length() > 140 || description.codePoints().anyMatch(Character::isISOControl))
+            return CompletableFuture.completedFuture(false);
+        return refreshSpaces(storage.updateSpaceProfile(id, player.getUniqueId(), label.strip(), description.strip(), avatar));
     }
 
     CompletableFuture<Boolean> deleteSpace(Player player, String id) {
@@ -594,6 +642,7 @@ final class ChatService implements ExpertChatApi, Listener {
         return switch (kind) {
             case TEXT -> true;
             case CARD -> !restricted(player, Restriction.CARD_MUTE);
+            case FILE -> !restricted(player, Restriction.MEDIA_MUTE);
             case IMAGE -> !restricted(player, Restriction.MEDIA_MUTE) && !restricted(player, Restriction.IMAGE_MUTE);
             case GIF -> !restricted(player, Restriction.MEDIA_MUTE) && !restricted(player, Restriction.GIF_MUTE);
             case VOICE -> !restricted(player, Restriction.MEDIA_MUTE) && !restricted(player, Restriction.VOICE_MUTE);
@@ -654,6 +703,7 @@ final class ChatService implements ExpertChatApi, Listener {
 
     boolean directAllowed(Player author, Player peer) {
         return author != peer && loaded(peer) && author.hasPermission("expertchat.dm") && peer.hasPermission("expertchat.dm")
+                && preferences(peer).on("privatemessages", true)
                 && visible(author, peer) && visible(peer, author) && !ignores(peer, author.getUniqueId()) && !ignores(author, peer.getUniqueId());
     }
 
@@ -924,7 +974,8 @@ final class ChatService implements ExpertChatApi, Listener {
 
     CompletableFuture<UUID> bridgeDraft(Player author, UUID sessionId, long requestId, String wireScope, String destination,
                                         String text, UUID reply, List<UUID> attachments, MediaService media) {
-        if (!ready(author) || requestId < 0 || attachments.size() > 1) {
+        var requested = List.copyOf(attachments);
+        if (!ready(author) || requestId < 0 || requested.size() > 8 || Set.copyOf(requested).size() != requested.size()) {
             return CompletableFuture.completedFuture(null);
         }
         ChatStorage.DraftKey key = new ChatStorage.DraftKey(author.getUniqueId(), sessionId, requestId);
@@ -937,13 +988,12 @@ final class ChatService implements ExpertChatApi, Listener {
         }
         CompletableFuture<UUID> result = new CompletableFuture<>();
         draftWrites.put(key, result);
-        UUID mediaId = attachments.isEmpty() ? null : attachments.getFirst();
         MediaService.UiScope scope = new MediaService.UiScope(sessionId, wireScope);
         storage.draft(key).thenCompose(existing -> {
             if (existing != null) {
                 return existing.pending() ? resumeDraft(author, existing) : CompletableFuture.completedFuture(existing.message().id());
             }
-            return main(() -> submitNewDraft(author, destination, text, reply, mediaId, scope, key, media)).thenCompose(stage -> stage);
+            return main(() -> submitNewDraft(author, destination, text, reply, requested, scope, key, media)).thenCompose(stage -> stage);
         }).whenComplete((id, error) -> {
             if (error == null) {
                 result.complete(id);
@@ -958,7 +1008,7 @@ final class ChatService implements ExpertChatApi, Listener {
         return result;
     }
 
-    private CompletableFuture<UUID> submitNewDraft(Player author, String destination, String text, UUID reply, UUID mediaId,
+    private CompletableFuture<UUID> submitNewDraft(Player author, String destination, String text, UUID reply, List<UUID> attachments,
                                                    MediaService.UiScope scope, ChatStorage.DraftKey key, MediaService media) {
         UUID message = UUID.randomUUID();
         CompletableFuture<Boolean> replyAllowed = reply == null ? CompletableFuture.completedFuture(true)
@@ -967,43 +1017,59 @@ final class ChatService implements ExpertChatApi, Listener {
             if (!allowed) {
                 return CompletableFuture.completedFuture(null);
             }
-            if (mediaId == null) {
-                return main(() -> bridgePlan(author, destination, text, reply, message, null))
+            if (attachments.isEmpty()) {
+                return main(() -> bridgePlan(author, destination, text, reply, message, List.of()))
                         .thenCompose(plan -> publishDraft(key, plan));
             }
-            return media.reserveUiAttachment(author.getUniqueId(), scope, mediaId, message).thenCompose(attachment -> {
-                if (attachment.isEmpty()) {
-                    return CompletableFuture.completedFuture(null);
-                }
-                return main(() -> bridgePlan(author, destination, text, reply, message, attachment.orElseThrow())).thenCompose(plan -> {
-                    if (plan == null) {
-                        return media.releaseAttachment(mediaId, message).thenApply(released -> null);
-                    }
-                    return media.activateAttachment(mediaId, message).thenCompose(active -> active ? publishDraft(key, plan)
-                            : media.releaseAttachment(mediaId, message).thenApply(released -> null));
-                }).whenComplete((id, error) -> {
-                    if (error != null || id != null && !id.equals(message)) {
-                        storage.draftReceipt(key).thenAccept(receipt -> {
-                            if (!message.equals(receipt)) {
-                                media.removeMessage(message);
-                                media.releaseAttachment(mediaId, message);
-                            }
-                        });
-                    }
+            var reserved = new ArrayList<MediaAttachment>(attachments.size());
+            CompletableFuture<Boolean> staged = CompletableFuture.completedFuture(true);
+            for (UUID attachment : attachments) {
+                staged = staged.thenCompose(ok -> !ok ? CompletableFuture.completedFuture(false)
+                        : media.reserveUiAttachment(author.getUniqueId(), scope, attachment, message).thenApply(item -> {
+                            item.ifPresent(reserved::add);
+                            return item.isPresent();
+                        }));
+            }
+            return staged.thenCompose(ok -> {
+                if (!ok) return CompletableFuture.<UUID>completedFuture(null);
+                return main(() -> bridgePlan(author, destination, text, reply, message, reserved)).thenCompose(plan -> {
+                    if (plan == null) return CompletableFuture.completedFuture(null);
+                    CompletableFuture<Boolean> active = CompletableFuture.completedFuture(true);
+                    for (UUID attachment : attachments) active = active.thenCompose(success -> success
+                            ? media.activateAttachment(attachment, message) : CompletableFuture.completedFuture(false));
+                    return active.thenCompose(success -> success ? publishDraft(key, plan) : CompletableFuture.completedFuture(null));
                 });
+            }).handle(DraftResult::new).thenCompose(outcome -> {
+                if (message.equals(outcome.id())) return CompletableFuture.completedFuture(message);
+                return storage.draftReceipt(key).thenCompose(receipt -> message.equals(receipt)
+                        ? CompletableFuture.completedFuture(null) : media.restoreUiDraft(attachments, message))
+                        .thenCompose(done -> outcome.error() == null ? CompletableFuture.completedFuture(outcome.id())
+                                : CompletableFuture.failedFuture(outcome.error()));
             });
         });
     }
 
-    private Plan bridgePlan(Player author, String destination, String input, UUID reply, UUID id, MediaAttachment media) {
+    private record DraftResult(UUID id, Throwable error) {}
+
+    private Plan bridgePlan(Player author, String destination, String input, UUID reply, UUID id, List<MediaAttachment> media) {
         Route route = bridgeRoute(author, destination);
         if (!author.isOnline() || route == null || !canReadDestination(author, destination)
-                || media != null && !author.hasPermission("expertchat.media.upload")) {
+                || !media.isEmpty() && !author.hasPermission("expertchat.media.upload")) {
             return null;
         }
-        Draft draft = media == null ? draft(author, input) : new Draft(input, null, null);
-        Content kind = media != null ? Content.valueOf(media.kind().name()) : draft.cardType == null ? Content.TEXT : Content.CARD;
-        return prepare(author, route, draft, null, reply, id, kind, media == null ? null : media.id());
+        Draft draft = media.isEmpty() ? draft(author, input) : new Draft(input, null, null);
+        var descriptors = media.stream().map(item -> new ChatModel.Media(item.id(), Content.valueOf(item.kind().name()))).toList();
+        var permitted = route.peer == null ? route.channel.attachments() : config.directAttachments();
+        if (descriptors.stream().anyMatch(item -> !permitted.contains(item.kind()) || !allowedKind(author, item.kind(), route.peer != null))) return null;
+        var primary = descriptors.isEmpty() ? null : descriptors.getFirst();
+        Content kind = primary != null ? primary.kind() : draft.cardType == null ? Content.TEXT : Content.CARD;
+        var plan = prepare(author, route, draft, null, reply, id, kind, primary == null ? null : primary.id());
+        if (plan == null || descriptors.size() < 2) return plan;
+        var message = plan.message();
+        var withExtras = new Message(message.id(), message.destination(), message.author(), message.authorName(), message.peer(),
+                message.world(), message.kind(), message.text(), message.body(), message.created(), message.reply(), message.attachment(),
+                message.edited(), message.deleted(), message.pinned(), descriptors.subList(1, descriptors.size()));
+        return new Plan(withExtras, plan.card(), plan.viewers(), plan.rendered(), plan.author(), plan.route());
     }
 
     private CompletableFuture<UUID> publishDraft(ChatStorage.DraftKey key, Plan plan) {
@@ -1087,6 +1153,7 @@ final class ChatService implements ExpertChatApi, Listener {
                 if (!presented) {
                     viewer.sendMessage(plan.rendered);
                 }
+                presentation.delivered(viewer, plan.message);
                 delivered.add(id);
             }
         }
@@ -1113,14 +1180,23 @@ final class ChatService implements ExpertChatApi, Listener {
                 continue;
             }
             if (delivered.contains(viewer.getUniqueId())) {
+                if (conversationMuted(viewer, plan.message.destination())) continue;
                 boolean mention = preferences(viewer).on("mentions", true) && Pattern.compile("(?i)(?<![a-z0-9_])@" + Pattern.quote(viewer.getName()) + "(?![a-z0-9_])")
                         .matcher(plan.message.text()).find();
                 boolean channelNotice = plan.route.channel != null && plan.route.channel.notifications() && preferences(viewer).on("notifications", true);
-                if (mention) {
+                boolean shown = (mention || plan.message.direct()) && presentation.messageNotice(viewer, plan.message, mention);
+                if (mention && !shown && !preferences(viewer).on("donotdisturb", false)) {
                     viewer.sendActionBar(config.text("mention", author.getName()));
                 }
-                if (channelNotice || mention && config.settings().getBoolean("chat.mention-sound")) {
-                    viewer.playSound(viewer.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.6F, 1.4F);
+                if (!preferences(viewer).on("donotdisturb", false)
+                        && (channelNotice || mention && config.settings().getBoolean("chat.mention-sound"))) {
+                    float volume = switch (preferences(viewer).get("noticevolume", "60")) {
+                        case "0" -> 0;
+                        case "30" -> .3f;
+                        case "100" -> 1;
+                        default -> .6f;
+                    };
+                    if (volume > 0) viewer.playSound(viewer.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, volume, 1.4F);
                 }
                 continue;
             }
@@ -1188,13 +1264,33 @@ final class ChatService implements ExpertChatApi, Listener {
     CompletableFuture<Boolean> canReadAttachment(UUID viewer, UUID messageId, UUID attachment, Content kind, boolean history) {
         return storage.visible(viewer, messageId, false).thenCompose(message -> main(() -> {
             Player player = Bukkit.getPlayer(viewer);
-            return player != null && message != null && attachment.equals(message.attachment()) && kind == message.kind()
+            return player != null && message != null && message.media().contains(new ChatModel.Media(attachment, kind))
                     && canReadNow(player, message, history);
         }));
     }
 
     CompletableFuture<Query> history(Player player, String destination, ChatStorage.Cursor cursor, String search) {
         return history(player, destination, cursor, search, true);
+    }
+
+    CompletableFuture<Message> adjacentGalleryMessage(Player player, Message from, boolean older) {
+        return adjacentGalleryMessage(player, from.destination(), new ChatStorage.Cursor(from.created(), from.id()), older);
+    }
+
+    CompletableFuture<Message> latestGalleryMessage(Player player, String destination) {
+        return adjacentGalleryMessage(player, destination, null, true);
+    }
+
+    private CompletableFuture<Message> adjacentGalleryMessage(Player player, String destination, ChatStorage.Cursor cursor, boolean older) {
+        int pageSize = 24;
+        return storage.gallery(player.getUniqueId(), destination, cursor, older, pageSize).thenCompose(messages ->
+                main(() -> {
+                    if (!player.isOnline() || !canReadDestination(player, destination)) return CompletableFuture.<Message>completedFuture(null);
+                    Message visible = messages.stream().filter(message -> canReadNow(player, message, true)).findFirst().orElse(null);
+                    if (visible != null || messages.size() < pageSize) return CompletableFuture.completedFuture(visible);
+                    Message last = messages.getLast();
+                    return adjacentGalleryMessage(player, destination, new ChatStorage.Cursor(last.created(), last.id()), older);
+                }).thenCompose(next -> next));
     }
 
     CompletableFuture<Query> history(Player player, String destination, ChatStorage.Cursor cursor, String search, boolean includeReplyAction) {

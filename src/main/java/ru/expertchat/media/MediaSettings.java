@@ -28,7 +28,10 @@ public record MediaSettings(boolean enabled, String bind, int port, URI publicBa
         Objects.requireNonNull(grantTtl);
         Objects.requireNonNull(pendingTtl);
         Objects.requireNonNull(requestTimeout);
-        retention = Map.copyOf(retention);
+        var periods = new EnumMap<MediaKind, Duration>(MediaKind.class);
+        periods.putAll(retention);
+        periods.putIfAbsent(MediaKind.FILE, Duration.ofDays(30));
+        retention = Map.copyOf(periods);
         if (!LOOPBACK.contains(bind)) {
             throw new IllegalArgumentException("media.yml: HTTP bind must be 127.0.0.1 or ::1");
         }

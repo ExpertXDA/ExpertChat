@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.expertchat'
-version = '1.4.0'
+version = '2.0.0-aurora.7'
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -41,12 +41,16 @@ dependencyLocking {
 }
 
 def paperApi = 'io.papermc.paper:paper-api:1.21.11-R0.1-20260511.115010-91'
-def bridgeVersion = '4.1.0'
-def bridgeApiSha256 = '3c4d6d954348622f01ec956f1bf96725457beb11e412a66012dfa9abc2cc242d'
+def bridgeVersion = '5.0.0'
+def bridgeApiSha256 = 'bc5629434407902f3b0f41452f781bebaae9a18be41ef36640f638207ac766ce'
 def bridgeApiName = "expertbridge-api-${bridgeVersion}.jar"
+def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it) }
+def localBridgeApi = file(".gradle/expertbridge-sdk/${bridgeApiName}")
+def siblingBridgeApi = file("../ExpertBridge/api/build/libs/${bridgeApiName}")
 def bridgeApiFile = providers.gradleProperty('expertBridgeApi')
         .orElse(providers.environmentVariable('EXPERTBRIDGE_API_JAR'))
-def bridgeBundle = providers.gradleProperty('expertBridgeBundle').map { file(it) }
+        .orElse(providers.provider { !bridgeBundle.isPresent() && localBridgeApi.isFile() ? localBridgeApi.path : null })
+        .orElse(providers.provider { !bridgeBundle.isPresent() && siblingBridgeApi.isFile() ? siblingBridgeApi.path : null })
 def verifiedBridgeApi = layout.buildDirectory.file("sdk/${bridgeApiName}")
 def prepareBridgeApi = tasks.register('prepareBridgeApi') {
     inputs.file(bridgeApiFile.map { file(it) }.orElse(bridgeBundle)).optional()

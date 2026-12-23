@@ -11,6 +11,8 @@ import dev.expertbridge.api.MediaView;
 import dev.expertbridge.api.Scope;
 import dev.expertbridge.api.Subscription;
 import dev.expertbridge.api.UiDocument;
+import dev.expertbridge.api.UiGraphs;
+import dev.expertbridge.api.UiPresentation;
 import dev.expertbridge.api.Uis;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -24,6 +26,7 @@ import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import ru.expertchat.media.MediaService;
+import ru.expertchat.media.MediaAttachment;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -44,18 +47,45 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     public static final String NAMESPACE = "expertchatui";
     static final ActionId MESSENGER = action("messenger");
     static final ActionId SETTINGS = action("settings");
+    static final ActionId PROFILE = action("profile");
+    static final ActionId GLOBAL_SEARCH = action("global-search");
     static final ActionId CARD = action("card");
+    static final ActionId GALLERY = action("gallery");
     static final int PAGE_SIZE = 24;
     private static final int ROW_LIMIT = 72;
     private static final int MEDIA_VISIBLE_LIMIT = 6;
     private static final int MEDIA_CACHE_LIMIT = 16;
 
-    public record Conversation(String id, String label, boolean writable, boolean direct, double radius, String symbol) {}
+    public record Conversation(String id, String label, boolean writable, boolean direct, double radius, String symbol, UUID peer) {
+        public Conversation(String id, String label, boolean writable, boolean direct, double radius, String symbol) {
+            this(id, label, writable, direct, radius, symbol, null);
+        }
+    }
 
     public record DirectRecipient(UUID id, String name) {}
 
+    public record PeerProfile(DirectRecipient player, boolean online, boolean operator, String title,
+                              boolean writable, boolean callable, boolean muted) {}
+
+    public record GroupProfile(String name, String description, DirectRecipient owner, DirectRecipient avatar,
+                               List<DirectRecipient> members, Set<UUID> moderators, boolean managed, boolean muted) {
+        boolean canModerate(UUID actor) { return actor.equals(owner.id()) || moderators.contains(actor); }
+    }
+    public enum GroupOperation { INVITE, KICK, PROMOTE, DEMOTE, TRANSFER, LEAVE, DELETE }
+
+    public record Attachment(UUID id, String kind) {
+        boolean image() { return kind.equals("IMAGE") || kind.equals("GIF") || kind.equals("STICKER"); }
+    }
+
     public record Row(UUID id, UUID authorId, String author, String text, Instant created, UUID attachmentId,
-                      String kind, UUID replyId, long version, String reactions, boolean pinned) {}
+                      String kind, UUID replyId, long version, String reactions, boolean pinned, List<Attachment> attachments) {
+        public Row { attachments = List.copyOf(attachments); }
+        public Row(UUID id, UUID authorId, String author, String text, Instant created, UUID attachmentId, String kind,
+                   UUID replyId, long version, String reactions, boolean pinned) {
+            this(id, authorId, author, text, created, attachmentId, kind, replyId, version, reactions, pinned,
+                    attachmentId == null || kind.equals("CARD") ? List.of() : List.of(new Attachment(attachmentId, kind)));
+        }
+    }
 
     public record Page(List<Row> rows, String before, String after) {
         public Page {
@@ -63,6 +93,14 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             before = validCursor(before);
             after = validCursor(after);
         }
+    }
+
+    public record GalleryPoint(UUID message, UUID attachment) {}
+    public record GalleryFrame(GalleryPoint current, GalleryPoint previous, GalleryPoint next, String caption) {}
+    public record SearchHit(String destination, String conversation, Row message) {}
+    public record HistoryFilter(String author, Long since, Long until, String kind) {
+        static final HistoryFilter NONE = new HistoryFilter("", null, null, "");
+        public boolean active() { return !equals(NONE); }
     }
 
     public interface Backend {
@@ -81,7 +119,16 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
         String selectedConversation(Player player);
 
-        CompletionStage<Page> history(Player player, String id, String search, String cursor, boolean before, int limit);
+        CompletionStage<Page> history(Player player, String id, String search, HistoryFilter filter, String cursor, boolean before, int limit);
+
+        default List<String> pinnedConversations(Player player) { return List.of(); }
+        default CompletionStage<Boolean> pinConversation(Player player, String id, boolean pinned) {
+            return CompletableFuture.completedFuture(false);
+        }
+
+        default CompletionStage<GalleryFrame> gallery(Player player, String id, GalleryPoint point) {
+            return CompletableFuture.completedFuture(null);
+        }
 
         CompletionStage<UUID> submit(Player player, UUID session, long requestId, String wireScope, String id,
                                      String text, UUID replyId, List<UUID> attachments);
@@ -114,6 +161,31 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
         default String openDirect(Player player, UUID recipient) { return null; }
 
+        default List<DirectRecipient> blockedPlayers(Player player) { return List.of(); }
+        default void setBlocked(Player player, UUID target, boolean blocked) { }
+        default PeerProfile profile(Player player, UUID peer, String name) { return null; }
+        default GroupProfile groupProfile(Player player, String destination) { return null; }
+        default List<DirectRecipient> groupInviteCandidates(Player player, String destination) { return List.of(); }
+        default CompletionStage<Boolean> manageGroup(Player player, String destination, GroupOperation operation, UUID target) {
+            return CompletableFuture.completedFuture(false);
+        }
+        default CompletionStage<Boolean> saveGroupProfile(Player player, String destination, String label, String description, UUID avatar) {
+            return CompletableFuture.completedFuture(false);
+        }
+        default CompletionStage<GalleryPoint> latestGallery(Player player, String destination) {
+            return CompletableFuture.completedFuture(null);
+        }
+        default CompletionStage<Page> collection(Player player, String destination, String cursor, boolean files) {
+            return CompletableFuture.completedFuture(new Page(List.of(), "", ""));
+        }
+        default CompletionStage<List<SearchHit>> searchMessages(Player player, String filter) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        default boolean callPeer(Player player, UUID peer) { return false; }
+        default CompletionStage<Boolean> muteConversation(Player player, String destination, boolean muted) {
+            return CompletableFuture.completedFuture(false);
+        }
+
         default boolean allowsAttachment(Player player, String id, String kind) { return false; }
 
         default int maxDraftCodePoints(Player player) { return 512; }
@@ -138,9 +210,13 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         this.owner = owner;
         this.backend = backend;
         this.media = media;
-        this.layout = new Dev38MessengerLayout(backend, player -> service.capabilities(player.getUniqueId())
-                .filter(peer -> peer.schema() >= 37).isPresent());
         bridgeApi = Bukkit.getServicesManager().load(ExpertBridgeApi.class);
+        var assets = new AuroraAssets(plugin, bridgeApi, service);
+        this.layout = new Dev38MessengerLayout(backend, player -> service.capabilities(player.getUniqueId())
+                .filter(peer -> peer.schema() >= 37).isPresent(), player -> service.capabilities(player.getUniqueId())
+                .map(peer -> peer.components().getOrDefault(UiDocument.Surface.WINDOW, Set.of())
+                        .contains(UiDocument.Kind.PLAYER_PORTRAIT)).orElse(false), assets::apply,
+                player -> service.capabilities(player.getUniqueId()).filter(peer -> peer.schema() >= UiPresentation.SCALE_SCHEMA).isPresent());
         openBinding = bridgeApi == null ? null : bridgeApi.input().action(new ActionDefinition(action("open-messenger"),
                 "ExpertChat", "Open messenger", "Open ExpertChat conversations", Set.of(EventType.PRESS), List.of(), Scope.BACKEND)
                 .localized("ru_ru", "ExpertChat", "Открыть мессенджер", "Открыть переписки ExpertChat"));
@@ -216,9 +292,9 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             if (!window.conversation.equals(conversationId) || !MESSENGER.equals(window.template)) continue;
             Player player = Bukkit.getPlayer(entry.getKey());
             if (player == null || !canRead(player, window)) continue;
-            if (message != null && window.search.isEmpty() && window.rows.stream().anyMatch(row -> row.id().equals(message))) {
+            if (message != null && !window.searching() && window.rows.stream().anyMatch(row -> row.id().equals(message))) {
                 refreshRow(player, window, message);
-            } else if (window.tailFollow || message != null && !window.search.isEmpty()) {
+            } else if (window.tailFollow || message != null && window.searching()) {
                 queueRefresh(entry.getKey(), window);
             }
         }
@@ -238,7 +314,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             if (prior == null || conversation == null || failure != null) return;
             if (row == null || !backend.visible(player, window.conversation, row)) {
                 window.rows = window.rows.stream().filter(entry -> !entry.id().equals(id)).toList();
-                if (prior.attachmentId() != null) window.mediaRefs.remove(prior.attachmentId());
+                prior.attachments().forEach(item -> window.mediaRefs.remove(item.id()));
                 scheduleRender(player, window);
             } else if (row.version() > prior.version()) {
                 window.rows = window.rows.stream().map(entry -> entry.id().equals(id) ? row : entry).toList();
@@ -269,9 +345,11 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             if (!MESSENGER.equals(window.template)) continue;
             if (window.renderRequested) scheduleRender(player, window);
             long now = System.currentTimeMillis();
-            if (window.input != null && window.attachment == null && window.input.expiresAtMillis() < now + 10_000) {
+            if (window.input != null && window.canStage() && window.input.expiresAtMillis() < now + 10_000) {
                 conversation(player, window).ifPresent(current -> renewInput(player, window, current));
             }
+            if (window.draftSelected != null && (window.draftPreview == null
+                    || window.draftPreview.content().expiresAtMillis() <= now + 7_000)) requestDraftPreview(player, window);
             if (window.visible != null) visibleMedia(player, window, window.visible);
         }
     }
@@ -349,6 +427,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         Window window = window(ready.player(), ready.session());
         Player player = Bukkit.getPlayer(ready.player());
         if (window == null || player == null) return;
+        if (SETTINGS.equals(window.template) && !SETTINGS.equals(ready.template())) window.hudDraft = null;
         window.template = ready.template();
         window.revision = ready.revision();
         if (MESSENGER.equals(window.template) && !window.loaded && !window.loading) {
@@ -371,7 +450,20 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
             closeWindow(event.player(), window);
             return;
         }
-        if (SETTINGS.equals(event.template())) {
+        if (GALLERY.equals(event.template())) {
+            if (window.gallery != null) {
+                GalleryPoint selected = switch (event.key()) {
+                    case "gallery-previous" -> window.gallery.previous();
+                    case "gallery-next" -> window.gallery.next();
+                    default -> null;
+                };
+                if (selected != null) openGallery(player, window, selected);
+            }
+        } else if (GLOBAL_SEARCH.equals(event.template())) {
+            globalSearchAction(player, window, event);
+        } else if (PROFILE.equals(event.template())) {
+            profileAction(player, window, event);
+        } else if (SETTINGS.equals(event.template())) {
             changePreference(player, window, event);
         } else if (MESSENGER.equals(event.template())) {
             if (window.creatingChannel) {
@@ -386,15 +478,67 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "search" -> changeSearch(player, window, event.value());
                 case "history-search" -> {
                     window.searchOpen = !window.searchOpen;
-                    if (!window.searchOpen && !window.search.isEmpty()) changeSearch(player, window, "");
+                    if (!window.searchOpen && window.searching()) {
+                        window.clearHistoryFilter();
+                        window.search = "";
+                        reloadHistory(player, window);
+                    }
                     else scheduleRender(player, window);
                 }
+                case "history-filters" -> {
+                    window.filtersOpen = !window.filtersOpen;
+                    scheduleRender(player, window);
+                }
+                case "history-author" -> {
+                    window.filterAuthor = Dev38MessengerLayout.limit(event.value().strip(), 32);
+                    previewHistoryFilter(player, window);
+                }
+                case "history-from" -> {
+                    window.filterFrom = Dev38MessengerLayout.limit(event.value().strip(), 10);
+                    previewHistoryFilter(player, window);
+                }
+                case "history-until" -> {
+                    window.filterUntil = Dev38MessengerLayout.limit(event.value().strip(), 10);
+                    previewHistoryFilter(player, window);
+                }
+                case "history-kind" -> {
+                    if (Dev38MessengerLayout.HISTORY_KINDS.contains(event.value())) {
+                        window.filterKind = event.value().equals("ANY") ? "" : event.value();
+                        previewHistoryFilter(player, window);
+                    }
+                }
+                case "history-apply" -> applyHistoryFilter(player, window);
+                case "history-reset" -> {
+                    window.clearHistoryFilter();
+                    window.filtersOpen = true;
+                    reloadHistory(player, window);
+                }
+                case "conversation-pin" -> toggleConversationPin(player, window);
                 case "channel-search" -> {
                     window.navSearch = Dev38MessengerLayout.limit(event.value().strip(), 100);
                     scheduleRender(player, window);
                 }
                 case "history" -> historyAction(player, window, event);
-                case "settings" -> navigate(player, window, event.revision(), layout.settings(player, window.schema));
+                case "settings" -> navigate(player, window, event.revision(), layout.settings(player, window));
+                case "global-search" -> {
+                    window.globalQuery = "";
+                    window.globalHits = List.of();
+                    navigate(player, window, event.revision(), buildGlobalSearch(player, window));
+                }
+                case "conversation-profile" -> conversation(player, window).ifPresent(entry -> {
+                    window.profilePeer = entry.peer();
+                    window.profileName = entry.label();
+                    window.profileMessage = null;
+                    window.groupEditing = false;
+                    window.groupManaging = false;
+                    window.profileCollection = "";
+                    profileDocument(player, window).ifPresent(document -> navigate(player, window, event.revision(), document));
+                });
+                case "conversation-pins" -> {
+                    window.profilePeer = null;
+                    window.groupEditing = false;
+                    beginCollection(player, window, false);
+                }
                 case "calls" -> {
                     if (backend.callsAvailable(player)) player.performCommand("expertchat:call panel");
                 }
@@ -412,6 +556,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                     scheduleRender(player, window);
                 }
                 case "attach-photo" -> selectInput(player, window, UploadKind.PHOTO);
+                case "attach-file" -> selectInput(player, window, UploadKind.FILE);
                 case "attach-voice" -> selectInput(player, window, UploadKind.VOICE);
                 case "attach-expressions" -> expressions(player, window);
                 case "expression-emoji" -> selectExpressions(player, window);
@@ -427,11 +572,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 case "sticker-next" -> stickerPage(player, window, 1);
                 case "attach" -> attachment(player, window, event.value());
                 case "clear-attachment" -> {
-                    if (media != null && window.attachment != null) media.discard(player.getUniqueId(), mediaScope(window), window.attachment);
-                    window.attachment = null;
-                    window.status = "";
-                    resetInput(player, window);
-                    scheduleRender(player, window);
+                    if (window.draftSelected != null) removeAttachment(player, window, window.draftSelected);
                 }
                 case "clear-reply" -> {
                     window.reply = null;
@@ -443,6 +584,10 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 default -> {
                     if (event.key().startsWith("channel-")) select(player, window, event.key().substring("channel-".length()));
                     else if (event.key().startsWith("sticker-entry-")) stageSticker(player, window, event.key(), event.sequence());
+                    else if (event.key().startsWith("draft-media-")) {
+                        UUID id = parseUuid(event.key().substring("draft-media-".length()));
+                        if (id != null && window.draftMedia.containsKey(id)) selectDraftMedia(player, window, id);
+                    }
                 }
             }
         }
@@ -452,9 +597,56 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         String search = Dev38MessengerLayout.limit(value.strip(), 100);
         if (search.equals(window.search)) return;
         window.search = search;
+        reloadHistory(player, window);
+    }
+
+    private void reloadHistory(Player player, Window window) {
         resetPage(window);
         scheduleRender(player, window);
         load(player, window, "", true, PAGE_SIZE);
+    }
+
+    private void applyHistoryFilter(Player player, Window window) {
+        try {
+            var zone = java.time.ZoneId.systemDefault();
+            var from = window.filterFrom.isEmpty() ? null : java.time.LocalDate.parse(window.filterFrom);
+            var until = window.filterUntil.isEmpty() ? null : java.time.LocalDate.parse(window.filterUntil);
+            if (from != null && until != null && from.isAfter(until)) throw new java.time.DateTimeException("Reversed interval");
+            var filter = new HistoryFilter(window.filterAuthor,
+                    from == null ? null : from.atStartOfDay(zone).toInstant().toEpochMilli(),
+                    until == null ? null : until.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(), window.filterKind);
+            if (filter.equals(window.historyFilter)) {
+                if (!window.status.isEmpty()) {
+                    window.status = "";
+                    scheduleRender(player, window);
+                }
+                return;
+            }
+            window.historyFilter = filter;
+            window.status = "";
+            reloadHistory(player, window);
+        } catch (java.time.DateTimeException | ArithmeticException invalid) {
+            status(player, window, "Проверь даты и их порядок. Формат ГГГГ-ММ-ДД.", "Check the dates and their order. Use YYYY-MM-DD.");
+        }
+    }
+
+    private void previewHistoryFilter(Player player, Window window) {
+        if ((window.filterFrom.isEmpty() || window.filterFrom.length() == 10)
+                && (window.filterUntil.isEmpty() || window.filterUntil.length() == 10))
+            applyHistoryFilter(player, window);
+    }
+
+    private void toggleConversationPin(Player player, Window window) {
+        if (window.pinPending) return;
+        String destination = window.conversation;
+        boolean pinned = backend.pinnedConversations(player).contains(destination);
+        window.pinPending = true;
+        finish(backend.pinConversation(player, destination, !pinned), saved -> {
+            window.pinPending = false;
+            if (!current(player, window)) return;
+            if (Boolean.TRUE.equals(saved)) scheduleRender(player, window);
+            else status(player, window, "Не удалось изменить закрепление.", "Could not update the pinned conversation.");
+        });
     }
 
     private void select(Player player, Window window, String option) {
@@ -469,9 +661,10 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         window.conversation = next.id();
         window.search = "";
         window.searchOpen = false;
+        window.clearHistoryFilter();
         window.reply = null;
         window.edit = null;
-        window.attachment = null;
+        window.clearDraftMedia();
         closePicker(window);
         window.status = "";
         window.mediaRefs.clear();
@@ -508,6 +701,14 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                         && entry.version() == choice.version()).findFirst().orElse(null);
                 if (row != null) rowAction(player, window, row, choice.item(), event.revision());
             }
+            case MeasuredList.OpenMedia open -> {
+                UUID id = parseUuid(open.media());
+                for (Row row : window.rows) if (row.id().toString().equals(open.row()) && row.attachments().stream()
+                        .anyMatch(item -> item.id().equals(id) && item.image())) {
+                    openGallery(player, window, new GalleryPoint(row.id(), id));
+                    break;
+                }
+            }
         }
     }
 
@@ -515,7 +716,21 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         var current = conversation(player, window).orElse(null);
         if (current == null || !layout.hasRowAction(player, current, row, item)) return;
         switch (item) {
+            case "profile" -> {
+                window.profilePeer = row.authorId();
+                window.profileName = row.author();
+                window.profileMessage = row.id();
+                window.groupEditing = false;
+                window.profileCollection = "";
+                profileDocument(player, window).ifPresent(document -> navigate(player, window, revision, document));
+            }
+            case "gallery" -> row.attachments().stream().filter(Attachment::image).findFirst()
+                    .ifPresent(image -> openGallery(player, window, new GalleryPoint(row.id(), image.id())));
             case "reply", "edit" -> {
+                if (item.equals("edit") && !window.draftMedia.isEmpty()) {
+                    status(player, window, "Сначала отправь или убери вложения черновика.", "Send or remove the draft attachments first.");
+                    return;
+                }
                 window.reply = item.equals("reply") ? row.id() : null;
                 window.edit = item.equals("edit") ? row.id() : null;
                 window.status = (item.equals("reply") ? word(player, "Ответ · ", "Reply · ")
@@ -548,6 +763,31 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         }
     }
 
+    private void openGallery(Player player, Window window, GalleryPoint point) {
+        if (media == null || window.galleryLoading) return;
+        var scope = mediaScope(window);
+        var template = window.template;
+        window.galleryLoading = true;
+        finish(backend.gallery(player, window.conversation, point), selected -> {
+            if (!current(player, window) || !scope.equals(mediaScope(window)) || !template.equals(window.template)) {
+                window.galleryLoading = false;
+                return;
+            }
+            if (selected == null) {
+                window.galleryLoading = false;
+                return;
+            }
+            finish(media.view(player.getUniqueId(), scope, point.attachment(), word(player, "Изображение", "Image"), true), result -> {
+                window.galleryLoading = false;
+                if (!current(player, window) || !scope.equals(mediaScope(window)) || !template.equals(window.template)) return;
+                var document = layout.gallery(player, selected, result == null ? null : result.orElse(null));
+                boolean opened = GALLERY.equals(template) ? owner.updateLive(player.getUniqueId(), window.session, document)
+                        : navigate(player, window, window.revision, document);
+                if (opened) window.gallery = selected;
+            });
+        });
+    }
+
     private CompletionStage<Uis.DraftReply> onSubmit(Uis.DraftSubmit request) {
         Window window = window(request.player(), request.session());
         Player player = Bukkit.getPlayer(request.player());
@@ -556,22 +796,27 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         if (window == null || !MESSENGER.equals(window.template) || !action("submit").equals(request.action())
                 || !scopeKey(window.conversation).equals(request.scope()) || !canWrite(player, window)
                 || !request.replyTo().equals(window.reply == null ? "" : window.reply.toString())
-                || !request.stagedAttachments().equals(window.attachment == null ? List.of() : List.of(window.attachment.toString()))) {
+                || !request.stagedAttachments().equals(window.draftMedia.keySet().stream().map(UUID::toString).toList())) {
             return CompletableFuture.completedFuture(rejected);
         }
         String target = window.conversation;
         UUID edit = window.edit;
+        window.submitting = true;
         CompletionStage<UUID> result = edit == null ? backend.submit(player, request.session(), request.requestId(), request.scope(),
-                target, request.text(), window.reply, window.attachment == null ? List.of() : List.of(window.attachment))
+                target, request.text(), window.reply, List.copyOf(window.draftMedia.keySet()))
                 : backend.mutate(player, target, edit, "edit", request.text()).thenApply(ok -> Boolean.TRUE.equals(ok) ? edit : null);
         return result.handle((id, failure) -> {
-            if (failure != null || id == null) return rejected;
+            if (failure != null || id == null) {
+                onServer(() -> window.submitting = false);
+                return rejected;
+            }
             onServer(() -> {
+                window.submitting = false;
                 if (!current(player, window) || !target.equals(window.conversation)) return;
                 stopActivity(player, window);
                 window.reply = null;
                 window.edit = null;
-                window.attachment = null;
+                window.clearDraftMedia();
                 window.status = "";
                 resetInput(player, window);
                 queueRefresh(player.getUniqueId(), window);
@@ -613,7 +858,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         int bounded = Math.clamp(limit, 1, PAGE_SIZE);
         CompletionStage<Page> request;
         try {
-            request = backend.history(player, window.conversation, window.search, cursor, before, bounded);
+            request = backend.history(player, window.conversation, window.search, window.historyFilter, cursor, before, bounded);
         } catch (RuntimeException | LinkageError failure) {
             historyLoads.release(playerId, window);
             window.finishLoad(generation);
@@ -683,7 +928,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
 
     private static void clearInvalidRefs(Window window) {
         var attachmentIds = new java.util.HashSet<UUID>();
-        for (Row row : window.rows) if (row.attachmentId() != null) attachmentIds.add(row.attachmentId());
+        for (Row row : window.rows) row.attachments().forEach(item -> attachmentIds.add(item.id()));
         window.mediaRefs.keySet().retainAll(attachmentIds);
         window.mediaRetry.keySet().retainAll(attachmentIds);
     }
@@ -718,16 +963,422 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                 .contains(UiDocument.Kind.ITEM_GRID)).orElse(false);
     }
 
+    private Optional<UiDocument> profileDocument(Player player, Window window) {
+        if (window.profilePeer == null) {
+            return Optional.ofNullable(backend.groupProfile(player, window.conversation)).map(group -> {
+                if (window.groupManaging) return layout.manageGroup(player, window, group, backend.groupInviteCandidates(player, window.conversation));
+                return window.groupEditing && group.managed() ? layout.editGroupProfile(player, window, group)
+                        : layout.groupProfile(player, group, window.schema);
+            });
+        }
+        return Optional.ofNullable(backend.profile(player, window.profilePeer, window.profileName))
+                .map(profile -> layout.profile(player, profile, window.profileMessage != null));
+    }
+
+    private UiDocument buildGlobalSearch(Player player, Window window) {
+        String term = window.globalQuery.toLowerCase(java.util.Locale.ROOT);
+        var conversations = term.isBlank() ? List.<Conversation>of() : backend.conversations(player).stream()
+                .filter(entry -> entry.label().toLowerCase(java.util.Locale.ROOT).contains(term)).limit(40).toList();
+        var peers = term.isBlank() ? List.<DirectRecipient>of() : backend.directRecipients(player).stream()
+                .filter(peer -> peer.name().toLowerCase(java.util.Locale.ROOT).contains(term)).limit(15).toList();
+        return layout.globalSearch(player, window.globalQuery, conversations, peers, window.globalHits, window.globalLoading);
+    }
+
+    private void globalSearchAction(Player player, Window window, Uis.Action event) {
+        String key = event.key();
+        if (key.equals("global-query")) {
+            String query = Dev38MessengerLayout.limit(event.value().strip(), 96);
+            if (window.globalQuery.equals(query)) return;
+            window.globalQuery = query;
+            window.globalHits = List.of();
+            if (window.globalLoading || query.length() < 3)
+                owner.updateLive(player.getUniqueId(), window.session, buildGlobalSearch(player, window));
+            else loadGlobalSearch(player, window);
+            return;
+        }
+        String target;
+        if (key.startsWith("global-chat-")) {
+            target = backend.conversations(player).stream()
+                    .filter(entry -> scopeKey(entry.id()).equals(key.substring("global-chat-".length())))
+                    .map(Conversation::id).findFirst().orElse(null);
+        } else if (key.startsWith("global-peer-")) {
+            UUID peer = parseUuid(key.substring("global-peer-".length()));
+            target = peer == null ? null : backend.openDirect(player, peer);
+        } else if (key.startsWith("global-message-")) {
+            UUID message = parseUuid(key.substring("global-message-".length()));
+            window.globalHits.stream().filter(hit -> hit.message().id().equals(message)).findFirst().ifPresent(hit ->
+                    finish(backend.row(player, hit.destination(), message), row -> {
+                        if (row != null && current(player, window) && GLOBAL_SEARCH.equals(window.template))
+                            jumpTo(player, window, hit.destination(), row);
+                    }));
+            return;
+        } else return;
+        if (target == null) return;
+        backend.conversations(player).stream().filter(entry -> entry.id().equals(target)).findFirst().ifPresent(entry -> {
+            if (!window.conversation.equals(target)) changeConversation(player, window, entry);
+            navigate(player, window, window.revision, build(player, window));
+        });
+    }
+
+    private void loadGlobalSearch(Player player, Window window) {
+        String query = window.globalQuery;
+        if (query.length() < 3) return;
+        window.globalLoading = true;
+        owner.updateLive(player.getUniqueId(), window.session, buildGlobalSearch(player, window));
+        finish(backend.searchMessages(player, query), matches -> {
+            window.globalLoading = false;
+            if (!current(player, window) || !GLOBAL_SEARCH.equals(window.template)) return;
+            if (!query.equals(window.globalQuery) && window.globalQuery.length() >= 3) {
+                loadGlobalSearch(player, window);
+                return;
+            }
+            window.globalHits = matches == null || !query.equals(window.globalQuery) ? List.of() : List.copyOf(matches);
+            owner.updateLive(player.getUniqueId(), window.session, buildGlobalSearch(player, window));
+        });
+    }
+
+    private void profileAction(Player player, Window window, Uis.Action event) {
+        if (!window.profileCollection.isEmpty()) {
+            handleCollection(player, window, event);
+            return;
+        }
+        var group = window.profilePeer == null ? backend.groupProfile(player, window.conversation) : null;
+        var peer = window.profilePeer != null ? backend.profile(player, window.profilePeer, window.profileName) : null;
+        if (peer == null && group == null) return;
+        if (group != null && (window.groupManaging || event.key().equals("group-manage"))) {
+            manageGroup(player, window, group, event);
+            return;
+        }
+        if (group != null && group.managed() && (event.key().equals("group-edit") || window.groupEditing)) {
+            switch (event.key()) {
+                case "group-edit" -> {
+                    window.groupEditing = true;
+                    window.groupLabel = group.name();
+                    window.groupDescription = group.description();
+                    window.groupAvatar = group.avatar().id();
+                }
+                case "group-edit-name" -> { window.groupLabel = event.value(); return; }
+                case "group-edit-description" -> { window.groupDescription = event.value(); return; }
+                case "group-edit-avatar" -> {
+                    UUID avatar = parseUuid(event.value());
+                    if (group.members().stream().anyMatch(member -> member.id().equals(avatar))) window.groupAvatar = avatar;
+                    return;
+                }
+                case "group-edit-cancel" -> window.groupEditing = false;
+                case "group-edit-save" -> {
+                    if (window.groupSaving) return;
+                    window.groupSaving = true;
+                    finish(backend.saveGroupProfile(player, window.conversation, window.groupLabel, window.groupDescription, window.groupAvatar), saved -> {
+                        window.groupSaving = false;
+                        if (!current(player, window) || !PROFILE.equals(window.template)) return;
+                        if (Boolean.TRUE.equals(saved)) {
+                            window.groupEditing = false;
+                            profileDocument(player, window).ifPresent(document -> owner.updateLive(player.getUniqueId(), window.session, document));
+                        } else player.sendMessage(word(player, "Не удалось сохранить профиль группы.", "Could not save group profile."));
+                    });
+                    return;
+                }
+                default -> { return; }
+            }
+            profileDocument(player, window).ifPresent(document -> owner.updateLive(player.getUniqueId(), window.session, document));
+            return;
+        }
+        switch (event.key()) {
+            case "group-gallery" -> {
+                if (group != null) finish(backend.latestGallery(player, window.conversation), first -> {
+                    if (!current(player, window) || !PROFILE.equals(window.template) || window.profilePeer != null) return;
+                    if (first == null) player.sendMessage(word(player, "В группе пока нет изображений.", "No images in this group yet."));
+                    else openGallery(player, window, first);
+                });
+            }
+            case "group-files" -> { if (group != null && window.schema >= MediaView.FILE_SCHEMA) beginCollection(player, window, true); }
+            case "group-pins" -> { if (group != null) beginCollection(player, window, false); }
+            case "profile-message" -> {
+                if (peer == null || !peer.writable()) return;
+                String target = backend.openDirect(player, peer.player().id());
+                backend.conversations(player).stream().filter(entry -> entry.id().equals(target)).findFirst().ifPresent(entry -> {
+                    if (!window.conversation.equals(target)) changeConversation(player, window, entry);
+                    navigate(player, window, event.revision(), build(player, window));
+                });
+            }
+            case "profile-call" -> {
+                if (peer != null && peer.callable() && backend.callPeer(player, peer.player().id()))
+                    player.performCommand("expertchat:call panel");
+            }
+            case "profile-block" -> {
+                if (peer != null) {
+                    backend.setBlocked(player, peer.player().id(), true);
+                    if (!canRead(player, window)) closeWindow(player.getUniqueId(), window);
+                    else navigate(player, window, event.revision(), build(player, window));
+                }
+            }
+            case "profile-report" -> {
+                if (peer == null || window.profileMessage == null || !player.hasPermission("expertchat.report")) return;
+                finish(backend.mutate(player, window.conversation, window.profileMessage, "report", ""), applied -> {
+                    if (Boolean.TRUE.equals(applied)) player.sendMessage(word(player, "Жалоба отправлена.", "Report sent."));
+                });
+            }
+            case "profile-mute" -> {
+                String target = group != null ? window.conversation : directId(player.getUniqueId(), peer.player().id());
+                finish(backend.muteConversation(player, target, group != null ? !group.muted() : !peer.muted()), saved -> {
+                    if (current(player, window) && PROFILE.equals(window.template) && Boolean.TRUE.equals(saved))
+                        profileDocument(player, window).ifPresent(document -> owner.updateLive(player.getUniqueId(), window.session, document));
+                });
+            }
+            default -> {
+                if (group == null || !event.key().startsWith("group-peer-")) return;
+                UUID target = parseUuid(event.key().substring("group-peer-".length()));
+                group.members().stream().filter(member -> member.id().equals(target) && !target.equals(player.getUniqueId()))
+                        .findFirst().ifPresent(member -> {
+                            window.profilePeer = member.id();
+                            window.profileName = member.name();
+                            window.profileMessage = null;
+                            profileDocument(player, window).ifPresent(document -> owner.updateLive(player.getUniqueId(), window.session, document));
+                        });
+            }
+        }
+    }
+
+    private void manageGroup(Player player, Window window, GroupProfile group, Uis.Action event) {
+        if (window.groupSaving) return;
+        String key = event.key();
+        UUID actor = player.getUniqueId();
+        switch (key) {
+            case "group-manage" -> {
+                window.groupManaging = true;
+                window.groupMember = null;
+                window.groupInvite = null;
+                window.groupConfirmation = null;
+            }
+            case "group-manage-back" -> {
+                if (window.groupConfirmation != null) window.groupConfirmation = null;
+                else window.groupManaging = false;
+            }
+            case "group-manage-member", "group-manage-invitee" -> {
+                if (window.groupConfirmation != null) return;
+                if (key.equals("group-manage-member")) window.groupMember = parseUuid(event.value());
+                else window.groupInvite = parseUuid(event.value());
+            }
+            case "group-manage-confirm" -> {
+                if (window.groupConfirmation == null) return;
+                applyGroupOperation(player, window, window.groupConfirmation, window.groupMember);
+                return;
+            }
+            default -> {
+                if (window.groupConfirmation != null || !key.startsWith("manage-")) return;
+                GroupOperation operation;
+                try { operation = GroupOperation.valueOf(key.substring("manage-".length()).toUpperCase(java.util.Locale.ROOT)); }
+                catch (IllegalArgumentException unknown) { return; }
+                UUID target = operation == GroupOperation.INVITE ? window.groupInvite : window.groupMember;
+                boolean member = target != null && !actor.equals(target) && group.members().stream().anyMatch(entry -> entry.id().equals(target));
+                boolean valid = switch (operation) {
+                    case LEAVE -> !group.managed();
+                    case DELETE -> group.managed();
+                    case INVITE -> group.canModerate(actor) && target != null;
+                    case KICK -> member && !group.owner().id().equals(target)
+                            && (group.managed() || group.canModerate(actor) && !group.moderators().contains(target));
+                    case PROMOTE, DEMOTE, TRANSFER -> group.managed() && member;
+                };
+                if (!valid) return;
+                if (Set.of(GroupOperation.LEAVE, GroupOperation.DELETE, GroupOperation.TRANSFER, GroupOperation.KICK).contains(operation))
+                    window.groupConfirmation = operation;
+                else {
+                    applyGroupOperation(player, window, operation, target);
+                    return;
+                }
+            }
+        }
+        profileDocument(player, window).ifPresent(document -> owner.updateLive(actor, window.session, document));
+    }
+
+    private void applyGroupOperation(Player player, Window window, GroupOperation operation, UUID target) {
+        window.groupSaving = true;
+        finish(backend.manageGroup(player, window.conversation, operation, target), saved -> {
+            window.groupSaving = false;
+            if (!current(player, window) || !PROFILE.equals(window.template)) return;
+            window.groupConfirmation = null;
+            if (Boolean.TRUE.equals(saved)) {
+                if (!canRead(player, window)) {
+                    closeWindow(player.getUniqueId(), window);
+                    return;
+                }
+                if (operation == GroupOperation.KICK) window.groupMember = null;
+                if (operation == GroupOperation.INVITE) window.groupInvite = null;
+                player.sendMessage(word(player, "Действие выполнено.", "Group action completed."));
+            } else player.sendMessage(word(player, "Действие недоступно.", "Group action unavailable."));
+            profileDocument(player, window).ifPresent(document -> owner.updateLive(player.getUniqueId(), window.session, document));
+        });
+    }
+
+    private static String directId(UUID first, UUID second) {
+        return first.compareTo(second) < 0 ? "dm:" + first + ":" + second : "dm:" + second + ":" + first;
+    }
+
+    private void beginCollection(Player player, Window window, boolean files) {
+        window.profileCollection = files ? "files" : "pinned";
+        window.collectionCursors.clear();
+        window.collectionCursors.add("");
+        window.collectionIndex = 0;
+        window.collectionPage = null;
+        loadCollection(player, window);
+    }
+
+    private void loadCollection(Player player, Window window) {
+        long request = ++window.collectionRequest;
+        window.collectionLoading = true;
+        String destination = window.conversation;
+        boolean files = window.profileCollection.equals("files");
+        String cursor = window.collectionCursors.get(window.collectionIndex);
+        finish(backend.collection(player, destination, cursor, files), page -> {
+            if (request != window.collectionRequest) return;
+            if (page == null) {
+                window.collectionLoading = false;
+                player.sendMessage(word(player, "Не удалось загрузить список.", "Could not load the list."));
+                return;
+            }
+            if (!current(player, window)
+                    || !destination.equals(window.conversation) || window.profileCollection.isEmpty()) return;
+            window.collectionPage = page;
+            List<CompletableFuture<Optional<MediaView>>> refs = files && media != null ? page.rows().stream()
+                    .flatMap(row -> row.attachments().stream()).filter(item -> item.kind().equals("FILE"))
+                    .map(item -> media.view(player.getUniqueId(), mediaScope(window), item.id(), "File", false, false, false, true)
+                            .exceptionally(failure -> Optional.empty())).toList() : List.of();
+            finish(CompletableFuture.allOf(refs.toArray(CompletableFuture<?>[]::new)), ignored -> {
+                if (request != window.collectionRequest) return;
+                window.collectionLoading = false;
+                if (!current(player, window) || !destination.equals(window.conversation)
+                        || window.profileCollection.isEmpty() || !canRead(player, window)) return;
+                var attachments = refs.stream().flatMap(future -> future.join().stream()).toList();
+                var document = layout.collection(player, page, files, attachments, window.collectionIndex > 0);
+                if (PROFILE.equals(window.template)) owner.updateLive(player.getUniqueId(), window.session, document);
+                else if (MESSENGER.equals(window.template)) navigate(player, window, window.revision, document);
+            });
+        });
+    }
+
+    private void handleCollection(Player player, Window window, Uis.Action event) {
+        if (window.collectionPage == null || window.collectionLoading && !event.key().equals("collection-back")) return;
+        switch (event.key()) {
+            case "collection-newer" -> {
+                if (window.collectionIndex > 0) { window.collectionIndex--; loadCollection(player, window); }
+            }
+            case "collection-older" -> {
+                if (!window.collectionPage.before().isEmpty()) {
+                    window.collectionCursors.subList(++window.collectionIndex, window.collectionCursors.size()).clear();
+                    window.collectionCursors.add(window.collectionPage.before());
+                    loadCollection(player, window);
+                }
+            }
+            case "collection-refresh" -> loadCollection(player, window);
+            case "collection-back" -> {
+                window.profileCollection = "";
+                window.collectionRequest++;
+                var group = profileDocument(player, window);
+                if (group.isPresent()) owner.updateLive(player.getUniqueId(), window.session, group.get());
+                else navigate(player, window, event.revision(), build(player, window));
+            }
+            default -> {
+                if (!event.key().startsWith("collection-jump-") || !window.profileCollection.equals("pinned")) return;
+                UUID id = parseUuid(event.key().substring("collection-jump-".length()));
+                if (id == null || window.collectionPage.rows().stream().noneMatch(row -> row.id().equals(id))) return;
+                String destination = window.conversation;
+                finish(backend.row(player, destination, id), row -> {
+                    if (row == null || !current(player, window) || !destination.equals(window.conversation)
+                            || !PROFILE.equals(window.template) || !window.profileCollection.equals("pinned")) return;
+                    jumpTo(player, window, destination, row);
+                });
+            }
+        }
+    }
+
+    private void jumpTo(Player player, Window window, String destination, Row row) {
+        var entry = backend.conversations(player).stream().filter(candidate -> candidate.id().equals(destination)).findFirst();
+        if (entry.isEmpty()) return;
+        if (!window.conversation.equals(destination)) changeConversation(player, window, entry.get());
+        window.profileCollection = "";
+        window.search = "";
+        window.searchOpen = false;
+        window.clearHistoryFilter();
+        resetPage(window);
+        window.rows = List.of(row);
+        window.before = cursorFor(row);
+        window.after = cursorFor(row);
+        window.tailFollow = false;
+        window.loaded = true;
+        navigate(player, window, window.revision, build(player, window));
+    }
+
     private void changePreference(Player player, Window window, Uis.Action action) {
         String key = action.key();
         String value = action.value();
+        if (window.hudDraft != null || key.equals("hud-editor")) {
+            editHud(player, window, key, value);
+            return;
+        }
+        for (var tab : Dev38MessengerLayout.SettingsTab.values()) {
+            if (tab.key().equals(key)) {
+                window.settingsTab = tab;
+                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window));
+                return;
+            }
+        }
+        if (window.settingsTab == Dev38MessengerLayout.SettingsTab.PRIVACY) {
+            if (key.startsWith("settings-unblock-")) {
+                UUID target = parseUuid(key.substring("settings-unblock-".length()));
+                if (target != null) backend.setBlocked(player, target, false);
+            } else if (key.equals("settings-blocked-prev")) window.blockedPage = Math.max(0, window.blockedPage - 1);
+            else if (key.equals("settings-blocked-next")) window.blockedPage++;
+            else if (!layout.validPreference(key, value)) return;
+            if (key.startsWith("settings-")) {
+                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window));
+                return;
+            }
+        }
         if (!layout.validPreference(key, value)) return;
-        finish(backend.setPreference(player, key, layout.preferenceValue(key, value)), saved -> {
+        finish(backend.setPreference(player, key.equals("customaccent") ? "accent" : key, layout.preferenceValue(key, value)), saved -> {
             if (current(player, window) && SETTINGS.equals(window.template) && Boolean.TRUE.equals(saved)) {
                 if (key.equals("gifautoplay") || key.equals("showimages")) window.mediaRefs.clear();
-                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window.schema));
+                owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window));
             }
         });
+    }
+
+    private void editHud(Player player, Window window, String key, String value) {
+        if (window.schema < dev.expertbridge.api.UiHudPlacement.POSITION_SCHEMA || window.hudSaving) return;
+        var standard = AuroraHudLayout.anchored(backend.preference(player, "hudanchor", "TOP_LEFT"),
+                backend.preference(player, "callhudanchor", "TOP_RIGHT"));
+        switch (key) {
+            case "hud-editor" -> window.hudDraft = AuroraHudLayout.parse(
+                    backend.preference(player, AuroraHudLayout.PREFERENCE, "")).orElse(standard);
+            case "hud-reset" -> window.hudDraft = standard;
+            case "hud-cancel" -> window.hudDraft = null;
+            case "hud-move" -> {
+                if (window.hudDraft == null) return;
+                UiGraphs.Move move;
+                try { move = UiGraphs.Move.parse(value); } catch (IllegalArgumentException invalid) { return; }
+                var point = layout.hudPoint(move);
+                window.hudDraft = switch (move.key()) {
+                    case "hud-chat" -> new AuroraHudLayout(point, window.hudDraft.call());
+                    case "hud-call" -> new AuroraHudLayout(window.hudDraft.chat(), point);
+                    default -> window.hudDraft;
+                };
+            }
+            case "hud-save" -> {
+                if (window.hudDraft == null) return;
+                window.hudSaving = true;
+                var stored = window.hudDraft.equals(standard) ? "" : window.hudDraft.value();
+                finish(backend.setPreference(player, AuroraHudLayout.PREFERENCE, stored), saved -> {
+                    window.hudSaving = false;
+                    if (!current(player, window) || !SETTINGS.equals(window.template)) return;
+                    if (Boolean.TRUE.equals(saved)) window.hudDraft = null;
+                    else player.sendMessage(word(player, "Не удалось сохранить расположение HUD.", "Could not save HUD positions."));
+                    owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window));
+                });
+                return;
+            }
+            default -> { return; }
+        }
+        owner.updateLive(player.getUniqueId(), window.session, layout.settings(player, window));
     }
 
     private void direct(Player player, Window window, Uis.Action event) {
@@ -803,7 +1454,8 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void selectInput(Player player, Window window, UploadKind kind) {
-        if (media == null || !hasMediaButtons(player) || window.edit != null || window.attachment != null
+        if (kind == UploadKind.FILE && window.schema < MediaView.FILE_SCHEMA) return;
+        if (media == null || !hasMediaButtons(player) || window.edit != null || !window.canStage()
                 || (kind == UploadKind.STICKER ? !media.stickersAvailable() : !media.httpAvailable(player.getUniqueId()))) return;
         var target = conversation(player, window).orElse(null);
         if (target == null || !target.writable()) return;
@@ -821,7 +1473,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void expressions(Player player, Window window) {
-        if (window.schema < 38 || window.edit != null || window.attachment != null) return;
+        if (window.schema < 38 || window.edit != null || !window.canStage()) return;
         if (window.uploadKind != null && window.uploadKind.expressions()) {
             closePicker(window);
             scheduleRender(player, window);
@@ -831,7 +1483,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void selectExpressions(Player player, Window window) {
-        if (window.schema < 38 || window.edit != null || window.attachment != null || !canWrite(player, window)) return;
+        if (window.schema < 38 || window.edit != null || !window.canStage() || !canWrite(player, window)) return;
         closePicker(window);
         window.uploadKind = UploadKind.EMOJI;
         scheduleRender(player, window);
@@ -898,7 +1550,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                         status(player, window, "Стикер недоступен.", "This sticker is unavailable.");
                         return;
                     }
-                    if (window.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA) {
+                    if (window.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA && window.draftMedia.isEmpty()) {
                         UUID stickerId = staged.get();
                         String target = window.conversation;
                         window.inputPending = true;
@@ -919,10 +1571,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                         });
                         return;
                     }
-                    window.attachment = staged.get();
-                    window.status = word(player, "Стикер прикреплён · Enter — отправить", "Sticker attached · Enter to send");
-                    closePicker(window);
-                    scheduleRender(player, window);
+                    attachment(player, window, staged.get(), true);
                 });
                 return;
             }
@@ -962,9 +1611,10 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         var scope = mediaScope(window);
         long revision = window.uploadRevision;
         boolean voice = window.uploadKind == UploadKind.VOICE;
-        if (voice && !backend.allowsAttachment(player, conversation.id(), "VOICE")) return;
+        boolean file = window.uploadKind == UploadKind.FILE;
+        if ((voice || file) && !backend.allowsAttachment(player, conversation.id(), window.uploadKind.content)) return;
         window.inputPending = true;
-        var grant = voice ? media.voice(id, scope) : media.input(id, scope,
+        var grant = file ? media.file(id, scope) : voice ? media.voice(id, scope) : media.input(id, scope,
                 window.uploadKind == UploadKind.PHOTO && backend.allowsAttachment(player, conversation.id(), "IMAGE"),
                 (window.uploadKind == UploadKind.GIF || !hasMediaButtons(player)) && backend.allowsAttachment(player, conversation.id(), "GIF"));
         finish(grant, input -> {
@@ -978,29 +1628,66 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     private void attachment(Player player, Window window, String receipt) {
-        if (media == null || !canWrite(player, window) || window.edit != null || window.input == null) return;
-        UUID mediaId;
-        try {
-            mediaId = UUID.fromString(receipt);
-        } catch (IllegalArgumentException invalid) {
-            return;
-        }
+        UUID id = parseUuid(receipt);
+        if (id != null) attachment(player, window, id, false);
+    }
+
+    private void attachment(Player player, Window window, UUID mediaId, boolean sticker) {
+        if (media == null || !canWrite(player, window) || window.edit != null || !window.canStage()
+                || !sticker && window.input == null || window.draftMedia.containsKey(mediaId)) return;
         var scope = mediaScope(window);
         long revision = window.uploadRevision;
-        finish(media.pending(player.getUniqueId(), scope, mediaId), accepted -> {
-            if (Boolean.TRUE.equals(accepted) && current(player, window) && revision == window.uploadRevision) {
-                window.attachment = mediaId;
+        finish(media.staged(player.getUniqueId(), scope, mediaId), accepted -> {
+            if (accepted != null && accepted.isPresent() && current(player, window) && revision == window.uploadRevision && window.canStage()) {
+                window.draftMedia.put(mediaId, accepted.get());
                 closePicker(window);
+                selectDraftMedia(player, window, mediaId);
+            }
+        });
+    }
+
+    private static UUID parseUuid(String value) {
+        try { return UUID.fromString(value); } catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    private void selectDraftMedia(Player player, Window window, UUID id) {
+        window.draftSelected = id;
+        window.draftPreview = null;
+        window.draftPreviewRetry = 0;
+        requestDraftPreview(player, window);
+        scheduleRender(player, window);
+    }
+
+    private void requestDraftPreview(Player player, Window window) {
+        var id = window.draftSelected;
+        var attachment = id == null ? null : window.draftMedia.get(id);
+        if (media == null || window.schema < MeasuredList.MEDIA_COLLECTION_SCHEMA || attachment == null
+                || !new Attachment(id, attachment.kind().name()).image() || window.draftPreviewRetry > System.currentTimeMillis()) return;
+        window.draftPreviewRetry = System.currentTimeMillis() + 15_000;
+        long scope = window.scopeVersion;
+        finish(media.stagedPreview(player.getUniqueId(), mediaScope(window), id, word(player, "Вложение", "Attachment")), result -> {
+            if (current(player, window) && window.scopeVersion == scope && id.equals(window.draftSelected)
+                    && result != null && result.filter(view -> (long) view.content().width() * view.content().height() <= 8L * 1024 * 1024).isPresent()) {
+                window.draftPreview = result.get();
                 scheduleRender(player, window);
             }
         });
+    }
+
+    private void removeAttachment(Player player, Window window, UUID id) {
+        if (media == null || window.submitting || window.draftMedia.remove(id) == null) return;
+        media.discard(player.getUniqueId(), mediaScope(window), id);
+        selectDraftMedia(player, window, window.draftMedia.keySet().stream().findFirst().orElse(null));
+        window.status = "";
+        resetInput(player, window);
     }
 
     private void visibleMedia(Player player, Window window, MeasuredList.Visible visible) {
         if (media == null || !media.httpAvailable(player.getUniqueId())) return;
         boolean images = Boolean.parseBoolean(backend.preference(player, "showimages", "true"));
         boolean voice = hasMediaButtons(player);
-        if (!images && !voice) return;
+        boolean files = window.schema >= MediaView.FILE_SCHEMA;
+        if (!images && !voice && !files) return;
         var scope = mediaScope(window);
         long scopeVersion = window.scopeVersion;
         boolean inside = false;
@@ -1009,18 +1696,22 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         for (Row row : window.rows) {
             String key = row.id().toString();
             if (key.equals(visible.first())) inside = true;
-            UUID mediaId = row.attachmentId();
-            MediaView existing = mediaId == null ? null : window.mediaRefs.get(mediaId);
-            boolean voiceNote = "VOICE".equalsIgnoreCase(row.kind());
-            if (inside && mediaId != null && requested < MEDIA_VISIBLE_LIMIT && (voiceNote ? voice : images && layout.isImage(row))
+            if (inside) for (var item : row.attachments()) {
+            if (window.schema < MeasuredList.MEDIA_COLLECTION_SCHEMA && !item.id().equals(row.attachmentId())) break;
+            UUID mediaId = item.id();
+            MediaView existing = window.mediaRefs.get(mediaId);
+            boolean voiceNote = "VOICE".equals(item.kind());
+            boolean file = "FILE".equals(item.kind());
+            boolean display = file ? files : voiceNote ? voice : images && item.image();
+            if (requested < MEDIA_VISIBLE_LIMIT && display
                     && (existing == null || existing.content().expiresAtMillis() <= now + 10_000)
                     && window.mediaRetry.getOrDefault(mediaId, 0L) < now && !window.mediaPending.contains(mediaId)) {
                 requested++;
                 window.mediaPending.add(mediaId);
                 boolean animate = Boolean.parseBoolean(backend.preference(player, "gifautoplay", "false"));
                 String fallback = voiceNote ? word(player, "Голосовое сообщение", "Voice message")
-                        : row.kind().equalsIgnoreCase("GIF") ? "GIF" : word(player, "Изображение", "Image");
-                finish(media.view(player.getUniqueId(), scope, mediaId, fallback, animate, images, voice), view -> {
+                        : item.kind().equals("GIF") ? "GIF" : word(player, "Изображение", "Image");
+                finish(media.view(player.getUniqueId(), scope, mediaId, fallback, animate, images, voice, files), view -> {
                     if (current(player, window) && scopeVersion == window.scopeVersion) {
                         window.mediaPending.remove(mediaId);
                         if (view == null || view.isEmpty()) window.mediaRetry.put(mediaId, System.currentTimeMillis() + 15_000);
@@ -1032,6 +1723,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
                         if (view.isPresent()) scheduleRender(player, window);
                     }
                 });
+            }
             }
             if (key.equals(visible.last())) break;
         }
@@ -1189,7 +1881,7 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     enum UploadKind {
-        PHOTO("IMAGE"), VOICE("VOICE"), GIF("GIF"), STICKER("STICKER"), EMOJI("");
+        PHOTO("IMAGE"), VOICE("VOICE"), GIF("GIF"), STICKER("STICKER"), EMOJI(""), FILE("FILE");
 
         final String content;
 
@@ -1199,6 +1891,45 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
     }
 
     static final class Window {
+        AuroraHudLayout hudDraft;
+        boolean hudSaving;
+        HistoryFilter historyFilter = HistoryFilter.NONE;
+        String filterAuthor = "";
+        String filterFrom = "";
+        String filterUntil = "";
+        String filterKind = "";
+        boolean filtersOpen;
+        boolean pinPending;
+
+        boolean searching() { return !search.isEmpty() || historyFilter.active(); }
+
+        void clearHistoryFilter() {
+            historyFilter = HistoryFilter.NONE;
+            filterAuthor = filterFrom = filterUntil = filterKind = "";
+            filtersOpen = false;
+        }
+        Dev38MessengerLayout.SettingsTab settingsTab = Dev38MessengerLayout.SettingsTab.APPEARANCE;
+        int blockedPage;
+        UUID profilePeer;
+        String profileName;
+        UUID profileMessage;
+        boolean groupEditing;
+        boolean groupManaging;
+        UUID groupMember, groupInvite;
+        GroupOperation groupConfirmation;
+        boolean groupSaving;
+        String groupLabel;
+        String groupDescription;
+        UUID groupAvatar;
+        String profileCollection = "";
+        final List<String> collectionCursors = new ArrayList<>();
+        int collectionIndex;
+        long collectionRequest;
+        boolean collectionLoading;
+        Page collectionPage;
+        String globalQuery = "";
+        List<SearchHit> globalHits = List.of();
+        boolean globalLoading;
         UUID session;
         ActionId template = MESSENGER;
         long revision;
@@ -1234,7 +1965,24 @@ public final class Dev38Messenger implements AutoCloseable, Listener {
         boolean refreshRequested;
         UUID reply;
         UUID edit;
-        UUID attachment;
+        final Map<UUID, MediaAttachment> draftMedia = new LinkedHashMap<>();
+        UUID draftSelected;
+        MediaView draftPreview;
+        long draftPreviewRetry;
+        boolean submitting;
+        boolean galleryLoading;
+        GalleryFrame gallery;
+
+        boolean canStage() {
+            return !submitting && draftMedia.size() < (schema >= MeasuredList.MEDIA_COLLECTION_SCHEMA ? MeasuredList.MAX_ROW_MEDIA : 1);
+        }
+
+        void clearDraftMedia() {
+            draftMedia.clear();
+            draftSelected = null;
+            draftPreview = null;
+            draftPreviewRetry = 0;
+        }
         AttachmentInput input;
         UploadKind uploadKind;
         long uploadRevision;

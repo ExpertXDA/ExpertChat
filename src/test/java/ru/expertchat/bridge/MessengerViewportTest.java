@@ -35,7 +35,7 @@ class MessengerViewportTest {
         var backend = new Backend() {
             @Override public List<Conversation> conversations(Player viewer) { return conversations; }
             @Override public String selectedConversation(Player viewer) { return conversation.id(); }
-            @Override public CompletionStage<Page> history(Player viewer, String id, String query,
+            @Override public CompletionStage<Page> history(Player viewer, String id, String query, Dev38Messenger.HistoryFilter filter,
                     String cursor, boolean before, int limit) { throw new UnsupportedOperationException(); }
             @Override public CompletionStage<UUID> submit(Player viewer, UUID session,
                     long request, String scope, String id, String text, UUID reply, List<UUID> attachments) {

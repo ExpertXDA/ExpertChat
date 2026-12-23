@@ -14,6 +14,8 @@ interface ChatPresentation {
     default void removed(String destination, UUID message, java.util.Set<UUID> viewers) { changed(destination, message); }
     default void attachment(Player viewer, UUID message, UUID attachment) {}
     default boolean item(Player viewer, UUID delivery, Component rendered, String item) { return false; }
+    default void delivered(Player viewer, ChatModel.Message message) {}
+    default boolean messageNotice(Player viewer, ChatModel.Message message, boolean mention) { return false; }
     default void selected(Player player) {}
     default void channelsChanged() {}
 }

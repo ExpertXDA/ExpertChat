@@ -1,4 +1,4 @@
-# ExpertChat 1.2.4
+# ExpertChat 2.0.0 Aurora
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -6,9 +6,9 @@ ExpertChat adds local and global channels, direct messages, history, item cards 
 
 ## Install and build
 
-1. Run Paper or Leaf **1.21.11** with **Java 21**. Copy `ExpertChat-1.2.4.jar` to `plugins/` and restart the server.
+1. Run Paper or Leaf **1.21.11** with **Java 21**. Copy `ExpertChat-2.0.0-aurora.7.jar` to `plugins/` and restart the server.
 2. Run `/expertchat diagnostics`. The initial configuration uses SQLite. To use PostgreSQL, set `driver: postgresql` and configure the existing database in `storage.yml` before startup.
-3. Install matching client and server builds of ExpertBridge for the messenger and client chat toolbar. The enhanced interface requires UI schema 33. Ordinary Minecraft clients can use chat and commands, including servers running ExpertChat on its own.
+3. Install ExpertBridge 5.0.0 on the server and client for Aurora and the chat toolbar. Ordinary Minecraft clients can use chat and commands with the server plugin alone.
 
 Build with `./gradlew build -PexpertBridgeApi=<path-to-api-jar>` or the Windows wrapper `gradlew.bat`. The build verifies the pinned SDK hash and writes the plugin JAR to `build/libs/`.
 
@@ -62,7 +62,7 @@ Back up the ExpertChat database and configuration before upgrading. For rollback
 
 ## Composer and media
 
-ExpertBridge 4.0.6 displays photos, GIFs, voice notes and shared items inside the Minecraft chat feed. The messenger previews photos and plays voice drafts before sending. Use the expression picker to browse emoji, GIFs and sticker packs. Configure the HTTPS endpoint in `media.yml` for file uploads and previews. Click a photo to open the full-size view, scroll to zoom, and press Esc to return. Both sides of a Bridge voice connection can use 48 kHz when supported.
+ExpertBridge displays photos, GIFs, voice notes and shared items inside the Minecraft chat feed. The messenger previews photos and plays voice drafts before sending. Use the expression picker to browse emoji, GIFs and sticker packs. Configure the HTTPS endpoint in `media.yml` for file uploads and previews. Click a photo to open the full-size view, scroll to zoom, and press Esc to return. Both sides of a Bridge voice connection can use 48 kHz when supported.
 
 ExpertChat settings include a local voice note volume slider from 0 to 100%. A fresh Bridge client uses Left Alt for Push-to-Talk. Change it in Minecraft Controls.
 

@@ -12,7 +12,7 @@ import java.util.concurrent.CompletableFuture;
 /** The registered Bukkit service. Unless marked otherwise, call from the server thread. */
 public interface ExpertChatApi {
     enum Scope { SERVER, WORLD, RADIUS, PERMISSION, CUSTOM }
-    enum Content { TEXT, IMAGE, GIF, VOICE, STICKER, CARD }
+    enum Content { TEXT, IMAGE, GIF, VOICE, STICKER, CARD, FILE }
     enum Restriction {
         MUTE, IMAGE_MUTE, GIF_MUTE, VOICE_MUTE, STICKER_MUTE, MEDIA_MUTE, DM_MUTE, CALL_MUTE, CARD_MUTE,
         PROXIMITY_MUTE, MUSIC_MUTE, CAMERA_MUTE, SCREENSHARE_MUTE, PRESENTATION_MUTE

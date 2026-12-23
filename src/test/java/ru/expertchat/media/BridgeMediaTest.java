@@ -163,6 +163,51 @@ final class BridgeMediaTest {
         }
     }
 
+    @Test
+    void fileNameAndBytesSurviveRestartAndRevokedReadersCannotDownload() throws Exception {
+        UUID author = UUID.randomUUID();
+        UUID message = UUID.randomUUID();
+        var scope = new MediaService.UiScope(UUID.randomUUID(), "global");
+        var read = new AtomicBoolean(true);
+        var access = policy(author, read, new AtomicBoolean(true));
+        byte[] content = "Aurora\n".getBytes(StandardCharsets.UTF_8);
+        String title = "Список блоков.txt";
+        UUID id;
+        int first = freePort();
+        try (var media = start(first, access); var client = HttpClient.newHttpClient()) {
+            media.openUiScope(author, scope);
+            var invalid = result(media.issueUiUpload(author, scope, Set.of(MediaKind.FILE), 100)).orElseThrow().grant();
+            assertEquals(422, uploadFile(client, first, invalid, "../escape.txt", content).statusCode());
+            var grant = result(media.issueUiUpload(author, scope, Set.of(MediaKind.FILE), 100)).orElseThrow().grant();
+            assertEquals(201, uploadFile(client, first, grant, title, content).statusCode());
+            id = grant.mediaId();
+            assertEquals(title, result(media.reserveUiAttachment(author, scope, id, message)).orElseThrow().fileName());
+            assertTrue(result(media.activateAttachment(id, message)));
+        }
+        int second = freePort();
+        try (var media = start(second, access); var client = HttpClient.newHttpClient()) {
+            media.openUiScope(author, scope);
+            var delivery = result(media.issueUiDownload(author, scope, id, file -> file.kind() == MediaKind.FILE)).orElseThrow();
+            assertEquals(title, delivery.attachment().fileName());
+            var grant = delivery.grant();
+            var download = download(client, second, grant.url().getRawPath(), grant.bearer());
+            assertEquals("application/octet-stream", download.headers().firstValue("Content-Type").orElseThrow());
+            assertEquals("attachment", download.headers().firstValue("Content-Disposition").orElseThrow());
+            assertArrayEquals(content, download.body());
+            read.set(false);
+            assertEquals(404, download(client, second, grant.url().getRawPath(), grant.bearer()).statusCode());
+        }
+    }
+
+    private static HttpResponse<byte[]> uploadFile(HttpClient client, int port, MediaService.Grant grant,
+                                                    String name, byte[] content) throws Exception {
+        String encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(StandardCharsets.UTF_8));
+        var request = HttpRequest.newBuilder(address(port, grant.url().getRawPath()))
+                .header("Authorization", "Bearer " + grant.bearer()).header("Content-Type", MediaView.Format.FILE.mime())
+                .header(MediaView.FILE_NAME_HEADER, encoded).POST(HttpRequest.BodyPublishers.ofByteArray(content)).build();
+        return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
     private MediaService start(int port, MediaService.Access access) throws Exception {
         var yaml = new YamlConfiguration();
         yaml.set("enabled", true);

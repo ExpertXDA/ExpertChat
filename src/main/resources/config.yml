@@ -16,7 +16,7 @@ chat:
   mention-sound: true
 direct:
   # Types allowed alongside plain text in private conversations.
-  attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+  attachments: [IMAGE, GIF, VOICE, STICKER, CARD, FILE]
 moderation:
   spam-seconds: 1
   repeated-seconds: 6

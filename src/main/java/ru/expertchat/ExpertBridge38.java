@@ -1,5 +1,7 @@
 package ru.expertchat;
 
+import ru.expertchat.bridge.AuroraTheme;
+
 import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.AttachmentInput;
 import dev.expertbridge.api.MediaView;
@@ -15,6 +17,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -43,8 +46,12 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     private final ChatService chat;
     private final Uis.Owner owner;
     private final ChatBridgeBackend backend;
+    private final AuroraHud hud;
+    private record Burst(long expires, int count) {}
+    private final Map<UUID, Map<String, Burst>> notifications = new HashMap<>();
     private final Dev38Messenger messenger;
     private final CallPanel callPanel;
+    private final CallHotkeys callHotkeys;
     private final Dev38ChatSurface surface;
     private final Dev38Media media;
     private final Map<UUID, MediaService.UiScope> composers = new HashMap<>();
@@ -53,13 +60,14 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     private final Subscription attachmentActions;
     private final Subscription attachmentCloses;
     private final BukkitTask activity;
+    private final BukkitTask callHudActivity;
 
     private record AttachmentWindow(MediaService.UiScope scope, String destination, boolean voice) {}
 
     static boolean compatible(Plugin candidate) {
         if (candidate == null || !candidate.isEnabled()) return false;
         String version = candidate.getPluginMeta().getVersion();
-        if (version.equals("3.0.0") || version.matches("4\\.[0-9]{1,4}\\.[0-9]{1,4}(-dev\\.[0-9]{1,4})?")) return true;
+        if (version.equals("3.0.0") || version.matches("[45]\\.[0-9]{1,4}\\.[0-9]{1,4}(-dev\\.[0-9]{1,4})?")) return true;
         if (!version.matches("3\\.0\\.0-dev\\.[0-9]{1,4}")) return false;
         return Integer.parseInt(version.substring(version.lastIndexOf('.') + 1)) >= 38;
     }
@@ -157,12 +165,18 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         });
         backend.onActivity(messenger::activityChanged);
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
-        callPanel = new CallPanel(calls, uis, owner, messenger, voiceRoutes(api));
+        callPanel = new CallPanel(calls, uis, owner, messenger, voiceRoutes(api),
+                (viewer, result) -> chat.finish(chat.callHistory(viewer), result, () -> result.accept(null)));
+        callHotkeys = new CallHotkeys(api.input(), calls, callPanel);
+        hud = new AuroraHud(chat, calls, messenger, uis, owner);
         activity = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             backend.expireActivity();
             messenger.callChanged();
             callPanel.refresh();
+            callHotkeys.refresh();
+            hud.tick();
         }, 10L, 10L);
+        callHudActivity = Bukkit.getScheduler().runTaskTimer(plugin, hud::tickCalls, 2L, 2L);
     }
 
     private static String word(Player player, String ru, String en) {
@@ -248,7 +262,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         else root.add(UiNodes.node("input", UiDocument.Kind.ATTACHMENT_INPUT).size(240, 94)
                 .action(SEND_ATTACHMENT).text(title).attachment(lease).build());
         int schema = lease != null && lease.origin().getRawFragment() != null ? MediaView.PINNED_HTTPS_SCHEMA : 37;
-        return new UiDocument(ATTACHMENT, schema, root.build());
+        return AuroraTheme.window(ATTACHMENT, schema, root.build());
     }
 
     private void sendAttachment(Uis.Action event) {
@@ -332,9 +346,14 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         if (scope != null) media.close(player.getUniqueId(), scope);
     }
 
+    @EventHandler public void join(PlayerJoinEvent event) { callHotkeys.join(event.getPlayer()); }
+
     @EventHandler public void quit(PlayerQuitEvent event) {
+        callHotkeys.quit(event.getPlayer());
         endComposer(event.getPlayer());
         UUID id = event.getPlayer().getUniqueId();
+        hud.clear(id);
+        notifications.remove(id);
         recentAttachments.remove(id);
         var window = attachments.get(id);
         if (window != null) closeAttachment(id, window);
@@ -344,6 +363,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
 
     @EventHandler public void world(PlayerChangedWorldEvent event) {
         endComposer(event.getPlayer());
+        hud.clear(event.getPlayer().getUniqueId());
         backend.stop(event.getPlayer());
         surface.refresh(event.getPlayer());
         composer(event.getPlayer(), true);
@@ -357,6 +377,29 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
         return surface.item(viewer, delivery, rendered, item);
     }
 
+    @Override public void delivered(Player viewer, ChatModel.Message message) { hud.add(viewer, message); }
+
+    @Override public boolean messageNotice(Player viewer, ChatModel.Message message, boolean mention) {
+        var preferences = chat.preferences(viewer);
+        if (preferences.on("donotdisturb", false) || !mention && !preferences.on("directnotices", true)) return false;
+        int ttl = switch (preferences.get("noticetime", "5000")) {
+            case "3000" -> 3000;
+            case "8000" -> 8000;
+            default -> 5000;
+        };
+        String id = mention ? "mentions" : "direct-notice";
+        var bursts = notifications.computeIfAbsent(viewer.getUniqueId(), ignored -> new HashMap<>());
+        var previous = bursts.get(id);
+        long now = System.currentTimeMillis();
+        int count = previous == null || previous.expires() < now ? 1 : Math.min(999, previous.count() + 1);
+        String title = mention ? word(viewer, "Упоминание", "Mention") : word(viewer, "Личное сообщение", "Direct message");
+        if (count > 1) title += " · " + count;
+        String body = preferences.on("noticepreview", true) ? message.authorName() + ": " + message.text()
+                : word(viewer, "Открой ExpertChat", "Open ExpertChat");
+        bursts.put(id, new Burst(now + ttl, count));
+        return surface.notification(viewer, id, title, body.replace('\r', ' ').replace('\n', ' '), ttl);
+    }
+
     @Override public void changed(String destination, UUID message) {
         backend.changed(message);
         messenger.delivered(destination, message);
@@ -365,6 +408,7 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
     @Override public void removed(String destination, UUID message, Set<UUID> viewers) {
         viewers.forEach(viewer -> {
             surface.remove(viewer, message);
+            hud.removed(viewer, message);
             var recent = recentAttachments.get(viewer);
             if (recent != null) recent.remove(message);
         });
@@ -416,6 +460,10 @@ final class ExpertBridge38 implements ChatPresentation, Listener, AutoCloseable 
 
     @Override public void close() {
         activity.cancel();
+        callHudActivity.cancel();
+        callHotkeys.close();
+        hud.close();
+        notifications.clear();
         HandlerList.unregisterAll(this);
         composers.forEach(media::close);
         composers.clear();

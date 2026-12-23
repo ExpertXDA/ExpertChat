@@ -187,7 +187,8 @@ public final class MediaService implements AutoCloseable {
     public CompletableFuture<Optional<Upload>> issueUiUpload(UUID player, UiScope scope, Set<MediaKind> formats, int maximumBytes) {
         Objects.requireNonNull(scope);
         Set<MediaKind> requested = Set.copyOf(formats);
-        if (requested.isEmpty() || !Set.of(MediaKind.IMAGE, MediaKind.GIF, MediaKind.VOICE).containsAll(requested) || maximumBytes < 1) {
+        if (requested.isEmpty() || !Set.of(MediaKind.IMAGE, MediaKind.GIF, MediaKind.VOICE, MediaKind.FILE).containsAll(requested)
+                || requested.contains(MediaKind.FILE) && requested.size() != 1 || maximumBytes < 1) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         UiScope binding = boundScope(player, scope);
@@ -223,6 +224,14 @@ public final class MediaService implements AutoCloseable {
 
     public CompletableFuture<Optional<MediaAttachment>> pendingAttachment(UUID owner, UUID mediaId) {
         return submit(() -> pending(owner, mediaId, null).map(MediaStore.Entry::attachment));
+    }
+
+    public CompletableFuture<Optional<Delivery>> issueDraftPreview(UUID owner, UiScope scope, UUID id) {
+        UiScope binding = boundScope(owner, Objects.requireNonNull(scope));
+        if (binding == null) return CompletableFuture.completedFuture(Optional.empty());
+        return submit(() -> pending(owner, id, binding).filter(entry -> entry.attachment().kind() == MediaKind.IMAGE
+                || entry.attachment().kind() == MediaKind.GIF).flatMap(entry -> issue(Ticket.draftPreview(owner, id, binding, expiry()))
+                .map(grant -> new Delivery(entry.attachment(), grant))));
     }
 
     public CompletableFuture<Optional<MediaAttachment>> pendingUiAttachment(UUID owner, UiScope scope, UUID mediaId) {
@@ -263,6 +272,13 @@ public final class MediaService implements AutoCloseable {
     public CompletableFuture<Void> releaseAttachment(UUID mediaId, UUID messageId) {
         return submit(() -> {
             store.release(mediaId, messageId);
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> restoreUiDraft(List<UUID> attachments, UUID messageId) {
+        return submit(() -> {
+            for (UUID id : attachments) store.restoreDraft(id, messageId);
             return null;
         });
     }
@@ -621,7 +637,7 @@ public final class MediaService implements AutoCloseable {
                 }
                 switch (ticket.operation()) {
                     case UPLOAD -> upload(exchange, ticket, transfer);
-                    case DOWNLOAD -> download(exchange, ticket);
+                    case DOWNLOAD, DRAFT_PREVIEW -> download(exchange, ticket);
                     case PREVIEW -> preview(exchange, ticket);
                 }
             } catch (IOException ex) {
@@ -654,9 +670,18 @@ public final class MediaService implements AutoCloseable {
             status(exchange, 400);
             return;
         }
-        if (length < 12 || length > ticket.maximumBytes()) {
+        boolean file = ticket.kinds().equals(Set.of(MediaKind.FILE));
+        if (length < (file ? 1 : 12) || length > ticket.maximumBytes()) {
             status(exchange, 413);
             return;
+        }
+        String fileName = "";
+        if (file) {
+            fileName = uploadedFileName(exchange);
+            if (fileName == null) {
+                status(exchange, 422);
+                return;
+            }
         }
         var slot = store.begin(ticket.id(), ticket.player(), length).orElse(null);
         if (slot == null) {
@@ -673,12 +698,12 @@ public final class MediaService implements AutoCloseable {
             }
             MediaAttachment attachment;
             try {
-                MediaKind kind = uploadKind(ticket, slot.path());
+                MediaKind kind = file ? MediaKind.FILE : uploadKind(ticket, slot.path());
                 if (!ticket.kinds().contains(kind)) {
                     status(exchange, 403);
                     return;
                 }
-                attachment = inspector.inspect(slot.path(), ticket.id(), kind, Instant.now().plus(settings.pendingTtl()));
+                attachment = inspector.inspect(slot.path(), ticket.id(), kind, Instant.now().plus(settings.pendingTtl()), fileName);
             } catch (IOException ex) {
                 status(exchange, 422);
                 return;
@@ -699,14 +724,32 @@ public final class MediaService implements AutoCloseable {
         }
     }
 
+    private static String uploadedFileName(HttpExchange exchange) {
+        List<String> names = exchange.getRequestHeaders().get("X-Bridge-File-Name");
+        if (names == null || names.size() != 1 || names.getFirst().length() > 640
+                || !"application/octet-stream".equalsIgnoreCase(exchange.getRequestHeaders().getFirst("Content-Type"))) return null;
+        try {
+            byte[] bytes = java.util.Base64.getUrlDecoder().decode(names.getFirst());
+            String decoded = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+            return MediaAttachment.validFileName(decoded) ? decoded : null;
+        } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException invalid) {
+            return null;
+        }
+    }
+
     private void download(HttpExchange exchange, Ticket ticket) throws IOException {
-        var entry = readable(ticket.player(), ticket.id(), ticket.uiScope()).orElse(null);
+        var entry = downloadEntry(ticket).orElse(null);
         if (entry == null) {
             status(exchange, 404);
             return;
         }
         serve(exchange, store.path(ticket.id()), entry.attachment(), () -> ticket.expiresAt().isAfter(Instant.now())
-                && readable(ticket.player(), ticket.id(), ticket.uiScope()).isPresent());
+                && downloadEntry(ticket).isPresent());
+    }
+
+    private Optional<MediaStore.Entry> downloadEntry(Ticket ticket) {
+        return ticket.operation() == Operation.DRAFT_PREVIEW ? pending(ticket.player(), ticket.id(), ticket.uiScope())
+                : readable(ticket.player(), ticket.id(), ticket.uiScope());
     }
 
     private static MediaKind uploadKind(Ticket ticket, Path path) throws IOException {
@@ -942,7 +985,7 @@ public final class MediaService implements AutoCloseable {
         }
     }
 
-    private enum Operation { UPLOAD, DOWNLOAD, PREVIEW }
+    private enum Operation { UPLOAD, DOWNLOAD, PREVIEW, DRAFT_PREVIEW }
     private record Ticket(UUID player, UUID id, Set<MediaKind> kinds, int maximumBytes, Operation operation,
                           String pack, String sticker, UiScope uiScope, Instant expiresAt, AtomicInteger uses) {
         static Ticket upload(UUID player, UUID id, Set<MediaKind> kinds, int limit, UiScope scope, Instant expiresAt) {
@@ -955,6 +998,10 @@ public final class MediaService implements AutoCloseable {
 
         static Ticket preview(UUID player, UUID id, String pack, String sticker, Instant expiresAt) {
             return new Ticket(player, id, Set.of(), 0, Operation.PREVIEW, pack, sticker, null, expiresAt, new AtomicInteger(1));
+        }
+
+        static Ticket draftPreview(UUID owner, UUID id, UiScope scope, Instant expiresAt) {
+            return new Ticket(owner, id, Set.of(), 0, Operation.DRAFT_PREVIEW, null, null, scope, expiresAt, new AtomicInteger(3));
         }
     }
     private record Rate(Instant expiresAt, int count) { }

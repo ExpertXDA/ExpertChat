@@ -265,6 +265,17 @@ public final class Dev38ChatSurface implements AutoCloseable {
         }
     }
 
+    public boolean notification(Player player, String id, String title, String body, int ttlMillis) {
+        UUID viewer = player.getUniqueId();
+        try {
+            return supportsNotices(viewer) && noticeOwner.toast(viewer, new ClientNotices.Toast(id,
+                    ellipsize(title, 80), ellipsize(body, 180), ClientNotices.Signal.INFO, ttlMillis, List.of()));
+        } catch (RuntimeException | LinkageError unavailable) {
+            plugin.getLogger().log(Level.FINE, "ExpertBridge message notification unavailable", unavailable);
+            return false;
+        }
+    }
+
     public void dismiss(Player player, UUID invitation) {
         try {
             if (supportsNotices(player.getUniqueId())) {

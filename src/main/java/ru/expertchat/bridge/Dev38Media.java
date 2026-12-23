@@ -72,6 +72,10 @@ public final class Dev38Media {
         return input(player, scope, EnumSet.of(MediaKind.VOICE));
     }
 
+    CompletableFuture<Optional<AttachmentInput>> file(UUID player, UiScope scope) {
+        return input(player, scope, EnumSet.of(MediaKind.FILE));
+    }
+
     private CompletableFuture<Optional<AttachmentInput>> input(UUID player, UiScope scope, EnumSet<MediaKind> kinds) {
         if (!httpAvailable(player)) return CompletableFuture.completedFuture(Optional.empty());
         return media.issueUiUpload(player, scope, kinds, MediaView.MAX_BYTES).thenApply(result -> result.flatMap(upload -> {
@@ -80,6 +84,7 @@ public final class Dev38Media {
             if (upload.kinds().contains(MediaKind.IMAGE)) formats.addAll(EnumSet.of(MediaView.Format.PNG, MediaView.Format.JPEG, MediaView.Format.WEBP));
             if (upload.kinds().contains(MediaKind.GIF)) formats.add(MediaView.Format.GIF);
             if (upload.kinds().contains(MediaKind.VOICE)) formats.add(MediaView.Format.WAV);
+            if (upload.kinds().contains(MediaKind.FILE)) formats.add(MediaView.Format.FILE);
             try {
                 return Optional.of(new AttachmentInput(origin(grant.url()), grant.url().getRawPath(), grant.bearer(),
                         grant.expiresAt().toEpochMilli(), formats, upload.maximumBytes()));
@@ -105,21 +110,39 @@ public final class Dev38Media {
 
     public CompletableFuture<Optional<MediaView>> view(UUID player, UiScope scope, UUID mediaId, String fallback,
                                                        boolean animate, boolean images, boolean voice) {
+        return view(player, scope, mediaId, fallback, animate, images, voice, false);
+    }
+
+    CompletableFuture<Optional<MediaView>> view(UUID player, UiScope scope, UUID mediaId, String fallback,
+                                               boolean animate, boolean images, boolean voice, boolean files) {
         if (!httpAvailable(player)) return CompletableFuture.completedFuture(Optional.empty());
         return media.issueUiDownload(player, scope, mediaId, attachment ->
-                (attachment.mimeType().equals("audio/wav") ? voice : images) && canRender(attachment)).thenApply(result -> result.flatMap(delivery -> {
+                (attachment.kind() == MediaKind.FILE ? files : attachment.kind() == MediaKind.VOICE ? voice : images)
+                        && canRender(attachment)).thenApply(result -> result.flatMap(delivery -> descriptor(delivery, fallback, animate)));
+    }
+
+    CompletableFuture<Optional<MediaAttachment>> staged(UUID player, UiScope scope, UUID id) {
+        return media.pendingUiAttachment(player, scope, id);
+    }
+
+    CompletableFuture<Optional<MediaView>> stagedPreview(UUID player, UiScope scope, UUID id, String fallback) {
+        return media.issueDraftPreview(player, scope, id).thenApply(result -> result.filter(entry -> canRender(entry.attachment()))
+                .flatMap(delivery -> descriptor(delivery, fallback, false)));
+    }
+
+    private Optional<MediaView> descriptor(MediaService.Delivery delivery, String fallback, boolean animate) {
             var attachment = delivery.attachment();
             var grant = delivery.grant();
             try {
                 var reference = new MediaView.Ref(attachment.id().toString(), format(attachment), attachment.sha256(),
                         attachment.width(), attachment.height(), Math.toIntExact(attachment.size()), grant.expiresAt().toEpochMilli(),
                         grant.url().getRawPath(), grant.bearer());
-                return Optional.of(new MediaView(origin(grant.url()), reference, fallback(fallback),
+                String label = attachment.kind() == MediaKind.FILE ? attachment.fileName() : fallback(fallback);
+                return Optional.of(new MediaView(origin(grant.url()), reference, label,
                         animate && reference.format() == MediaView.Format.GIF && attachment.frames() > 1));
             } catch (IllegalArgumentException ex) {
                 return Optional.empty();
             }
-        }));
     }
 
     private URI origin(URI url) {
@@ -134,7 +157,8 @@ public final class Dev38Media {
     private static boolean canRender(MediaAttachment attachment) {
         MediaView.Format format = format(attachment);
         return format != null && attachment.size() > 0 && attachment.size() <= MediaView.MAX_BYTES
-                && (format == MediaView.Format.WAV || attachment.width() > 0 && attachment.height() > 0
+                && (format == MediaView.Format.WAV || format == MediaView.Format.FILE
+                || attachment.width() > 0 && attachment.height() > 0
                 && attachment.width() <= 4096 && attachment.height() <= 4096
                 && (long) attachment.width() * attachment.height() <= MediaView.MAX_PIXELS
                 && (format != MediaView.Format.WEBP || attachment.frames() == 1));
@@ -147,6 +171,7 @@ public final class Dev38Media {
             case "image/webp" -> MediaView.Format.WEBP;
             case "image/gif" -> MediaView.Format.GIF;
             case "audio/wav" -> MediaView.Format.WAV;
+            case "application/octet-stream" -> MediaView.Format.FILE;
             default -> null;
         };
     }

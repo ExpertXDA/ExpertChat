@@ -43,7 +43,7 @@ import java.util.logging.Logger;
 
 final class ChatStorage implements AutoCloseable {
     private static final GsonComponentSerializer JSON = GsonComponentSerializer.gson();
-    private static final String MESSAGE_COLUMNS = "m.id,m.destination,m.author,m.author_name,m.peer,m.world,m.kind,m.text,m.body,m.created,m.reply,m.attachment,m.edited,m.deleted,m.pinned";
+    private static final String MESSAGE_COLUMNS = "m.id,m.destination,m.author,m.author_name,m.peer,m.world,m.kind,m.text,m.body,m.created,m.reply,m.attachment,m.edited,m.deleted,m.pinned,m.extra_media";
     private final ThreadPoolExecutor executor;
     private final Semaphore normalSlots;
     private final Logger logger;
@@ -90,8 +90,9 @@ final class ChatStorage implements AutoCloseable {
     record DraftWrite(UUID message, boolean created) {}
     record DraftState(Message message, boolean pending) {}
     record DirectPeer(UUID player, String name) {}
-    record Space(String id, String label, UUID owner, Set<UUID> members) {
-        Space { members = Set.copyOf(members); }
+    record Space(String id, String label, UUID owner, Set<UUID> members, String description, UUID avatar, Set<UUID> moderators) {
+        Space(String id, String label, UUID owner, Set<UUID> members) { this(id, label, owner, members, "", null, Set.of()); }
+        Space { members = Set.copyOf(members); moderators = Set.copyOf(moderators); }
     }
 
     ChatStorage(Setup setup, Logger logger) {
@@ -123,7 +124,7 @@ final class ChatStorage implements AutoCloseable {
                     sql.execute("PRAGMA busy_timeout=5000");
                 }
                 String bytes = setup.postgres ? "BYTEA" : "BLOB";
-                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_message (id TEXT PRIMARY KEY,destination TEXT NOT NULL,author TEXT,author_name TEXT NOT NULL,peer TEXT,world TEXT,kind TEXT NOT NULL,text TEXT NOT NULL,search_text TEXT,body TEXT NOT NULL,created BIGINT NOT NULL,reply TEXT,attachment TEXT,edited BIGINT NOT NULL DEFAULT 0,deleted INTEGER NOT NULL DEFAULT 0,pinned INTEGER NOT NULL DEFAULT 0)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_message (id TEXT PRIMARY KEY,destination TEXT NOT NULL,author TEXT,author_name TEXT NOT NULL,peer TEXT,world TEXT,kind TEXT NOT NULL,text TEXT NOT NULL,search_text TEXT,body TEXT NOT NULL,created BIGINT NOT NULL,reply TEXT,attachment TEXT,edited BIGINT NOT NULL DEFAULT 0,deleted INTEGER NOT NULL DEFAULT 0,pinned INTEGER NOT NULL DEFAULT 0,extra_media TEXT)");
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_message_dest ON ec_message(destination,created,id)");
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_message_created ON ec_message(created)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audience (message TEXT NOT NULL REFERENCES ec_message(id) ON DELETE CASCADE,viewer TEXT NOT NULL,PRIMARY KEY(message,viewer))");
@@ -142,6 +143,7 @@ final class ChatStorage implements AutoCloseable {
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_audit (created BIGINT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,context TEXT NOT NULL)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_call (id TEXT NOT NULL,kind TEXT NOT NULL,organizer TEXT NOT NULL,participants TEXT NOT NULL,invitee TEXT,started BIGINT NOT NULL,ended BIGINT NOT NULL,outcome TEXT NOT NULL)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space (id TEXT PRIMARY KEY,label TEXT NOT NULL,owner TEXT NOT NULL,created BIGINT NOT NULL)");
+                sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space_info (space TEXT PRIMARY KEY REFERENCES ec_space(id) ON DELETE CASCADE,description TEXT NOT NULL,avatar TEXT)");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space_member (space TEXT NOT NULL REFERENCES ec_space(id) ON DELETE CASCADE,player TEXT NOT NULL,role TEXT NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space,player))");
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS ec_space_invite (space TEXT NOT NULL REFERENCES ec_space(id) ON DELETE CASCADE,player TEXT NOT NULL,inviter TEXT NOT NULL,created BIGINT NOT NULL,PRIMARY KEY(space,player))");
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS ec_space_member_player ON ec_space_member(player,space)");
@@ -195,14 +197,19 @@ final class ChatStorage implements AutoCloseable {
     CompletableFuture<List<Space>> spaces() {
         return submit(() -> {
             Map<String, SpaceBuilder> values = new LinkedHashMap<>();
-            try (PreparedStatement sql = sql("SELECT s.id,s.label,s.owner,m.player FROM ec_space s JOIN ec_space_member m ON m.space=s.id WHERE m.accepted=1 ORDER BY s.created,s.id");
+            try (PreparedStatement sql = sql("SELECT s.id,s.label,s.owner,m.player,i.description,i.avatar,m.role FROM ec_space s JOIN ec_space_member m ON m.space=s.id LEFT JOIN ec_space_info i ON i.space=s.id WHERE m.accepted=1 ORDER BY s.created,s.id");
                  ResultSet rows = sql.executeQuery()) {
                 while (rows.next()) {
                     String id = rows.getString(1);
                     String label = rows.getString(2);
                     UUID owner = uuid(rows.getString(3));
-                    SpaceBuilder builder = values.computeIfAbsent(id, key -> new SpaceBuilder(key, label, owner));
-                    builder.members.add(uuid(rows.getString(4)));
+                    String description = rows.getString(5);
+                    UUID avatar = uuid(rows.getString(6));
+                    SpaceBuilder builder = values.computeIfAbsent(id, key -> new SpaceBuilder(key, label, owner,
+                            description == null ? "" : description, avatar));
+                    UUID member = uuid(rows.getString(4));
+                    builder.members.add(member);
+                    if ("MODERATOR".equals(rows.getString(7))) builder.moderators.add(member);
                 }
             }
             return values.values().stream().map(SpaceBuilder::build).toList();
@@ -254,6 +261,21 @@ final class ChatStorage implements AutoCloseable {
 
     CompletableFuture<Boolean> renameSpace(String id, UUID owner, String label) {
         return submitReliable(() -> update("UPDATE ec_space SET label=? WHERE id=? AND owner=?", label, id, owner) > 0);
+    }
+
+    CompletableFuture<Boolean> updateSpaceProfile(String id, UUID owner, String label, String description, UUID avatar) {
+        return submitReliable(() -> transaction(() -> {
+            if (avatar != null) {
+                try (var sql = sql("SELECT 1 FROM ec_space_member WHERE space=? AND player=? AND accepted=1", id, avatar);
+                     var rows = sql.executeQuery()) {
+                    if (!rows.next()) return false;
+                }
+            }
+            if (update("UPDATE ec_space SET label=? WHERE id=? AND owner=?", label, id, owner) == 0) return false;
+            update("INSERT INTO ec_space_info(space,description,avatar) VALUES(?,?,?) ON CONFLICT(space) DO UPDATE SET description=excluded.description,avatar=excluded.avatar",
+                    id, description, avatar);
+            return true;
+        }));
     }
 
     CompletableFuture<Boolean> deleteSpace(String id, UUID owner) {
@@ -314,9 +336,18 @@ final class ChatStorage implements AutoCloseable {
         final String id;
         final String label;
         final UUID owner;
+        final String description;
+        final UUID avatar;
         final Set<UUID> members = new HashSet<>();
-        SpaceBuilder(String id, String label, UUID owner) { this.id = id; this.label = label; this.owner = owner; }
-        Space build() { return new Space(id, label, owner, members); }
+        final Set<UUID> moderators = new HashSet<>();
+        SpaceBuilder(String id, String label, UUID owner, String description, UUID avatar) {
+            this.id = id;
+            this.label = label;
+            this.owner = owner;
+            this.description = description;
+            this.avatar = avatar;
+        }
+        Space build() { return new Space(id, label, owner, members, description, members.contains(avatar) ? avatar : null, moderators); }
     }
 
     CompletableFuture<Void> channelSelection(UUID player, String channel) {
@@ -351,9 +382,11 @@ final class ChatStorage implements AutoCloseable {
     }
 
     private void insertMessage(Message message, Set<UUID> viewers, Card card) throws SQLException {
-        update("INSERT INTO ec_message(id,destination,author,author_name,peer,world,kind,text,search_text,body,created,reply,attachment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        update("INSERT INTO ec_message(id,destination,author,author_name,peer,world,kind,text,search_text,body,created,reply,attachment,extra_media) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 message.id(), message.destination(), message.author(), message.authorName(), message.peer(), message.world(),
-                message.kind(), message.text(), searchable(message.text()), JSON.serialize(message.body()), message.created(), message.reply(), message.attachment());
+                message.kind(), message.text(), searchable(message.text()), JSON.serialize(message.body()), message.created(), message.reply(), message.attachment(),
+                message.extraMedia().isEmpty() ? null : message.extraMedia().stream().map(item -> item.kind().name() + ':' + item.id())
+                        .collect(java.util.stream.Collectors.joining(",")));
         addAudience(message.id(), viewers);
         if (card != null) {
             update("INSERT INTO ec_card(id,message,type,items,expires) VALUES(?,?,?,?,?)",
@@ -373,7 +406,7 @@ final class ChatStorage implements AutoCloseable {
                     + " WHERE r.player=? AND r.session=? AND r.request_id=?";
             try (PreparedStatement sql = sql(query, key.player, key.session, key.request);
                  ResultSet rows = sql.executeQuery()) {
-                return rows.next() ? new DraftState(message(rows), rows.getInt(16) != 0) : null;
+                return rows.next() ? new DraftState(message(rows), rows.getInt(17) != 0) : null;
             }
         });
     }
@@ -441,17 +474,8 @@ final class ChatStorage implements AutoCloseable {
     }
 
     private void migrateSearchText() throws SQLException {
-        if (setup.postgres) {
-            update("ALTER TABLE ec_message ADD COLUMN IF NOT EXISTS search_text TEXT");
-        } else {
-            boolean exists;
-            try (ResultSet columns = connection.getMetaData().getColumns(null, null, "ec_message", "search_text")) {
-                exists = columns.next();
-            }
-            if (!exists) {
-                update("ALTER TABLE ec_message ADD COLUMN search_text TEXT");
-            }
-        }
+        addMessageColumn("extra_media");
+        addMessageColumn("search_text");
         while (true) {
             Map<String, String> page = new HashMap<>();
             try (PreparedStatement sql = sql("SELECT id,text FROM ec_message WHERE search_text IS NULL LIMIT 512");
@@ -460,9 +484,7 @@ final class ChatStorage implements AutoCloseable {
                     page.put(rows.getString(1), searchable(rows.getString(2)));
                 }
             }
-            if (page.isEmpty()) {
-                return;
-            }
+            if (page.isEmpty()) return;
             try (PreparedStatement sql = sql("UPDATE ec_message SET search_text=? WHERE id=?")) {
                 for (var entry : page.entrySet()) {
                     sql.setString(1, entry.getValue());
@@ -470,6 +492,20 @@ final class ChatStorage implements AutoCloseable {
                     sql.addBatch();
                 }
                 sql.executeBatch();
+            }
+        }
+    }
+
+    private void addMessageColumn(String field) throws SQLException {
+        if (setup.postgres) {
+            update("ALTER TABLE ec_message ADD COLUMN IF NOT EXISTS " + field + " TEXT");
+        } else {
+            boolean exists;
+            try (ResultSet columns = connection.getMetaData().getColumns(null, null, "ec_message", field)) {
+                exists = columns.next();
+            }
+            if (!exists) {
+                update("ALTER TABLE ec_message ADD COLUMN " + field + " TEXT");
             }
         }
     }
@@ -483,10 +519,86 @@ final class ChatStorage implements AutoCloseable {
     }
 
     CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor cursor, boolean older, String search, int limit) {
+        return history(viewer, destination, cursor, older, search, limit, "");
+    }
+
+    record HistoryBounds(String author, Long since, Long until, String kind) {}
+
+    CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor cursor, boolean older,
+                                             String search, int limit, HistoryBounds bounds) {
+        return history(viewer, destination, cursor, older, search, limit, "", bounds);
+    }
+
+    CompletableFuture<List<Message>> gallery(UUID viewer, String destination, Cursor cursor, boolean older, int limit) {
+        return history(viewer, destination, cursor, older, "", limit,
+                " AND ((m.kind IN ('IMAGE','GIF','STICKER') AND m.attachment IS NOT NULL)"
+                        + " OR m.extra_media LIKE '%IMAGE:%' OR m.extra_media LIKE '%GIF:%' OR m.extra_media LIKE '%STICKER:%')");
+    }
+
+    CompletableFuture<List<Message>> sharedFiles(UUID viewer, String destination, Cursor cursor, int limit) {
+        return history(viewer, destination, cursor, true, "", limit,
+                " AND ((m.kind='FILE' AND m.attachment IS NOT NULL) OR m.extra_media LIKE '%FILE:%')");
+    }
+
+    CompletableFuture<List<Message>> pinnedMessages(UUID viewer, String destination, Cursor cursor, int limit) {
+        return history(viewer, destination, cursor, true, "", limit, " AND m.pinned=1");
+    }
+
+    CompletableFuture<List<Message>> searchMessages(UUID viewer, List<String> destinations, String filter, int limit) {
+        if (destinations.isEmpty() || filter.isBlank()) return CompletableFuture.completedFuture(List.of());
+        return submit(() -> {
+            String marks = String.join(",", java.util.Collections.nCopies(destinations.size(), "?"));
+            String query = "SELECT " + MESSAGE_COLUMNS + " FROM ec_message m JOIN ec_audience a ON m.id=a.message"
+                    + " WHERE a.viewer=? AND m.deleted=0 AND m.destination IN (" + marks + ")"
+                    + " AND m.search_text LIKE ? ESCAPE '!' ORDER BY m.created DESC,m.id DESC LIMIT ?";
+            var arguments = new ArrayList<Object>();
+            arguments.add(viewer);
+            arguments.addAll(destinations);
+            arguments.add(searchPattern(filter));
+            arguments.add(limit);
+            List<Message> found = new ArrayList<>();
+            try (var sql = sql(query, arguments.toArray()); var rows = sql.executeQuery()) {
+                while (rows.next()) found.add(message(rows));
+            }
+            return found;
+        });
+    }
+
+    private static String searchPattern(String text) {
+        return "%" + searchable(text).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    private CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor cursor, boolean older,
+                                                      String search, int limit, String restriction) {
+        return history(viewer, destination, cursor, older, search, limit, restriction, null);
+    }
+
+    private CompletableFuture<List<Message>> history(UUID viewer, String destination, Cursor cursor, boolean older,
+                                                      String search, int limit, String restriction, HistoryBounds bounds) {
         return submit(() -> {
             StringBuilder query = new StringBuilder("SELECT ").append(MESSAGE_COLUMNS)
                     .append(" FROM ec_message m JOIN ec_audience a ON m.id=a.message WHERE a.viewer=? AND m.destination=? AND m.deleted=0");
             List<Object> args = new ArrayList<>(List.of(viewer, destination));
+            query.append(restriction);
+            if (bounds != null) {
+                if (!bounds.author().isBlank()) {
+                    query.append(" AND LOWER(m.author_name) LIKE ? ESCAPE '!'");
+                    args.add(searchPattern(bounds.author()));
+                }
+                if (bounds.since() != null) {
+                    query.append(" AND m.created>=?");
+                    args.add(bounds.since());
+                }
+                if (bounds.until() != null) {
+                    query.append(" AND m.created<?");
+                    args.add(bounds.until());
+                }
+                if (!bounds.kind().isEmpty()) {
+                    query.append(" AND (m.kind=? OR m.extra_media LIKE ?)");
+                    args.add(bounds.kind());
+                    args.add("%" + bounds.kind() + ":%");
+                }
+            }
             if (cursor != null) {
                 query.append(older ? " AND (m.created<? OR (m.created=? AND m.id<?))"
                         : " AND (m.created>? OR (m.created=? AND m.id>?))");
@@ -496,7 +608,7 @@ final class ChatStorage implements AutoCloseable {
             }
             if (!search.isBlank()) {
                 query.append(" AND m.search_text LIKE ? ESCAPE '!'");
-                args.add("%" + searchable(search).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+                args.add(searchPattern(search));
             }
             query.append(older ? " ORDER BY m.created DESC,m.id DESC LIMIT ?" : " ORDER BY m.created ASC,m.id ASC LIMIT ?");
             args.add(limit);
@@ -646,6 +758,26 @@ final class ChatStorage implements AutoCloseable {
                 entry.invitee(), entry.startedAt().toEpochMilli(), entry.endedAt().toEpochMilli(), entry.outcome()));
     }
 
+    CompletableFuture<List<CallHistoryEntry>> callHistory(UUID viewer) {
+        return submit(() -> {
+            var history = new ArrayList<CallHistoryEntry>();
+            try (var query = sql("SELECT id,kind,organizer,participants,invitee,started,ended,outcome FROM ec_call "
+                    + "WHERE organizer=? OR invitee=? OR (',' || participants || ',') LIKE ? ORDER BY ended DESC,id DESC LIMIT 40",
+                    viewer, viewer, "%," + viewer + ",%"); var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    String joined = rows.getString(4);
+                    var participants = new HashSet<UUID>();
+                    if (joined != null && !joined.isEmpty()) for (String id : joined.split(",")) participants.add(UUID.fromString(id));
+                    history.add(new CallHistoryEntry(uuid(rows.getString(1)), CallHistoryEntry.Kind.valueOf(rows.getString(2)),
+                            uuid(rows.getString(3)), participants, uuid(rows.getString(5)),
+                            java.time.Instant.ofEpochMilli(rows.getLong(6)), java.time.Instant.ofEpochMilli(rows.getLong(7)),
+                            CallHistoryEntry.Outcome.valueOf(rows.getString(8))));
+                }
+            }
+            return List.copyOf(history);
+        });
+    }
+
     CompletableFuture<Void> purge() { return submit(() -> { purgeNow(); return null; }); }
 
     private void purgeNow() throws SQLException {
@@ -664,7 +796,15 @@ final class ChatStorage implements AutoCloseable {
         return new Message(uuid(row.getString(1)), row.getString(2), uuid(row.getString(3)), row.getString(4),
                 uuid(row.getString(5)), row.getString(6), Content.valueOf(row.getString(7)), row.getString(8),
                 JSON.deserialize(row.getString(9)), row.getLong(10), uuid(row.getString(11)), uuid(row.getString(12)),
-                row.getLong(13), row.getInt(14) != 0, row.getInt(15) != 0);
+                row.getLong(13), row.getInt(14) != 0, row.getInt(15) != 0, decodeMedia(row.getString(16)));
+    }
+
+    private static List<ChatModel.Media> decodeMedia(String value) {
+        if (value == null || value.isBlank()) return List.of();
+        return java.util.Arrays.stream(value.split(",")).map(entry -> {
+            String[] parts = entry.split(":", 2);
+            return new ChatModel.Media(UUID.fromString(parts[1]), Content.valueOf(parts[0]));
+        }).toList();
     }
 
     private int update(String query, Object... args) throws SQLException {

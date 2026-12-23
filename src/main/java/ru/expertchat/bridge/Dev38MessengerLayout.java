@@ -1,15 +1,17 @@
 package ru.expertchat.bridge;
 
 import dev.expertbridge.api.ActionMenu;
-import dev.expertbridge.api.GlassMaterial;
 import dev.expertbridge.api.MeasuredList;
+import dev.expertbridge.api.MediaView;
 import dev.expertbridge.api.UiCanvas;
 import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiDraft;
+import dev.expertbridge.api.UiGraphs;
+import dev.expertbridge.api.UiHudPlacement;
 import dev.expertbridge.api.UiItemGrid;
 import dev.expertbridge.api.UiNodes;
+import dev.expertbridge.api.UiPlayerPortrait;
 import dev.expertbridge.api.UiPresentation;
-import dev.expertbridge.api.UiTransition;
 import org.bukkit.entity.Player;
 
 import java.time.ZoneId;
@@ -19,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 import static dev.expertbridge.api.UiDocument.Kind.*;
 import static ru.expertchat.bridge.Dev38Messenger.*;
@@ -28,6 +31,11 @@ final class Dev38MessengerLayout {
     private static final int SIDEBAR = 152;
     private static final int THREAD = WIDTH - SIDEBAR - 4;
     private static final int ROW_HEIGHT = 32;
+    private static final int FILTER_HEIGHT = 44;
+    private static final int HUD_PREVIEW_WIDTH = 260;
+    private static final int HUD_PREVIEW_HEIGHT = 105;
+    private static final int HUD_HANDLE_HEIGHT = 19;
+    static final Set<String> HISTORY_KINDS = Set.of("ANY", "TEXT", "IMAGE", "GIF", "VOICE", "FILE", "STICKER", "CARD");
     private static final String FLAT_WINDOW = "bridge.window/flat/1";
     private static final String BUBBLE_SIDES = "bridge.measured/bubbles/1:";
     private static final int MAX_FEED_HEIGHT = 115;
@@ -35,34 +43,52 @@ final class Dev38MessengerLayout {
     // Keep the composer preview compact enough for the smallest supported
     // viewport; the native attachment control still exposes its full hitbox.
     private static final int ATTACHMENT_HEIGHT = 44;
+    private static final int VOICE_HEIGHT = 60;
     private static final int STICKER_HEIGHT = 72;
     private static final int EXPRESSION_TABS_HEIGHT = 16;
     private static final int COLUMN_GAP = 4;
     private static final int TOOL_SIZE = 17;
-    private static final int LOCAL = 0xFF82E6C7;
-    private static final int GLOBAL = 0xFFC9B5FF;
+    private static final int NAV_ROW_HEIGHT = 24;
+    private static final int NAV_HEADER_HEIGHT = 52;
+    private static final UiCanvas.Scene CHANNEL_ICON = new UiCanvas.Scene(List.of(
+            iconLine("left", .43, .14, .29, .86), iconLine("right", .72, .14, .58, .86),
+            iconLine("upper", .17, .39, .87, .39), iconLine("lower", .13, .64, .83, .64)));
+    private static final UiCanvas.Scene DIRECT_ICON = new UiCanvas.Scene(List.of(
+            new UiCanvas.Mark("message", UiCanvas.Shape.PATH, List.of(
+                    new UiCanvas.Point(.22, .21), new UiCanvas.Point(.82, .21), new UiCanvas.Point(.82, .66),
+                    new UiCanvas.Point(.44, .66), new UiCanvas.Point(.22, .83), new UiCanvas.Point(.22, .21)),
+                    0, .08, AuroraTheme.SECONDARY, UiCanvas.Motion.STILL)));
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault());
     private static final Set<String> TOGGLES = Set.of("reducedmotion", "gifautoplay", "mentions", "notifications", "calls",
-            "groupcalls", "typing", "showtyping", "showimages", "glass", "blur");
-    private static final UiPresentation.Theme DARK = new UiPresentation.Theme(0xF817202C, 0xFF1E2D3C, 0xFF2A3D50,
-            0xFF435B70, 0xFFF2F6FF, 0xFFABBDCD, 0xFF62DCC9, GLOBAL, 0xFFE4DBFF, 0xFFFFA8AA, LOCAL);
-    private static final UiPresentation.Theme LIGHT = new UiPresentation.Theme(0xECF1F1FA, 0xFFE4E7F5, 0xFFD8DDF1,
-            0xFF727A9B, 0xFF161827, 0xFF4F5671, 0xFF005D78, 0xFF554088, 0xFF45316B, 0xFF982C37, 0xFF24694B);
-
+            "groupcalls", "typing", "showtyping", "showimages", "glass", "blur",
+            "compacthud", "callhud", "directnotices", "noticepreview", "donotdisturb", "privatemessages", "presence");
     private final Backend backend;
 
     private final java.util.function.Predicate<Player> viewportAvailable;
+    private final java.util.function.Predicate<Player> portraitsAvailable;
+    private final java.util.function.Predicate<Player> appearanceAvailable;
+    private final java.util.function.Predicate<Player> scaleAvailable;
 
     Dev38MessengerLayout(Backend backend, java.util.function.Predicate<Player> viewportAvailable) {
+        this(backend, viewportAvailable, player -> false, player -> false, player -> false);
+    }
+
+    Dev38MessengerLayout(Backend backend, java.util.function.Predicate<Player> viewportAvailable,
+                         java.util.function.Predicate<Player> portraitsAvailable,
+                         java.util.function.Predicate<Player> appearanceAvailable,
+                         java.util.function.Predicate<Player> scaleAvailable) {
         this.backend = backend;
         this.viewportAvailable = viewportAvailable;
+        this.portraitsAvailable = portraitsAvailable;
+        this.appearanceAvailable = appearanceAvailable;
+        this.scaleAvailable = scaleAvailable;
     }
 
     UiDocument messenger(Player player, Window view, List<Conversation> conversations, Conversation selected) {
         List<MeasuredList.Row> rows = view.rows.stream().map(row -> measuredRow(player, selected, view, row)).toList();
         boolean picker = (view.input != null || view.uploadKind == UploadKind.STICKER || expressionPicker(view))
-                && view.edit == null && view.attachment == null;
+                && view.edit == null && view.canStage();
         String status = status(player, view, selected);
         boolean reply = view.reply != null || view.edit != null;
         if (status.isEmpty() && reply) {
@@ -72,16 +98,19 @@ final class Dev38MessengerLayout {
         String callSummary = backend.callSummary(player);
         int callHeight = callSummary == null || callSummary.isBlank() ? 0 : 16;
         int composerHeight = picker && selected.writable() ? DRAFT_HEIGHT + 4 + pickerHeight(view) : DRAFT_HEIGHT;
+        if (!view.draftMedia.isEmpty() && view.schema >= MeasuredList.MEDIA_COLLECTION_SCHEMA) composerHeight += draftMediaHeight(view, picker) + 4;
         int statusHeight = status.isEmpty() ? 0 : 24;
-        int feedHeight = Math.clamp(172 - 34 - composerHeight - statusHeight - callHeight, 20, feedHeight(rows));
-        int height = 34 + feedHeight + composerHeight + statusHeight + callHeight;
+        int filterHeight = view.searchOpen && view.filtersOpen ? FILTER_HEIGHT : 0;
+        int feedHeight = Math.clamp(172 - 34 - composerHeight - statusHeight - callHeight - filterHeight, 20, feedHeight(rows));
+        int height = 34 + feedHeight + composerHeight + statusHeight + callHeight + filterHeight;
         boolean viewport = viewportAvailable.test(player);
+        UiPresentation style = style(player);
         var root = UiNodes.node("root", COLUMN).size(WIDTH, height).text("ExpertChat")
-                .tooltip(viewport ? UiDocument.VIEWPORT_WINDOW : FLAT_WINDOW).presentation(style(player));
+                .tooltip(viewport ? UiDocument.VIEWPORT_WINDOW : FLAT_WINDOW).presentation(style);
         root.add(UiNodes.node("workspace", ROW).size(WIDTH, height).tooltip(viewport ? UiDocument.GROW : "")
                 .add(sidebar(player, view, conversations, selected, height),
-                        thread(player, view, selected, rows, feedHeight, status, reply, picker, viewport, callSummary)).build());
-        return new UiDocument(MESSENGER, viewport ? Math.min(view.schema, UiDocument.SCHEMA) : 33, root.build());
+                        thread(player, view, selected, rows, feedHeight, status, reply, picker, viewport, callSummary, style)).build());
+        return AuroraTheme.window(MESSENGER, viewport ? Math.min(view.schema, UiDocument.SCHEMA) : 33, root.build());
     }
 
     private static int feedHeight(List<MeasuredList.Row> rows) {
@@ -106,39 +135,66 @@ final class Dev38MessengerLayout {
                 .text(word(player, "Звонки", "Calls")).action(action("calls")).build());
         var heading = UiNodes.node("sidebar-header", ROW).size(SIDEBAR, 16)
                 .add(text("chat-list-title", word(player, "Чаты", "Chats"), 48, 10), actions.build());
-        var sidebar = UiNodes.node("sidebar", COLUMN).size(SIDEBAR, height).insets(2, 0, 5, 0, 4)
-                .add(heading.build(), search("channel-search", view.navSearch, 0, 0, SIDEBAR, word(player, "Поиск чатов", "Find a chat")));
+        var sidebar = UiNodes.node("sidebar", COLUMN).size(SIDEBAR, height).insets(4, 4, 4, 4, 4)
+                .add(heading.build(), UiNodes.node("sidebar-search", ROW).size(SIDEBAR - 8, 18)
+                        .add(UiNodes.node("channel-search", SEARCH).size(SIDEBAR - 32, 18)
+                                        .text(view.navSearch).tooltip(word(player, "Поиск чатов", "Find a chat"))
+                                        .action(action("channel-search")).build(),
+                                collectionButton("global-search", "⌕", 0, 0, 18, true)).build());
         String query = view.navSearch.toLowerCase(Locale.ROOT);
         var visible = conversations.stream().filter(entry -> entry.label().toLowerCase(Locale.ROOT).contains(query)
                 || title(player, entry).toLowerCase(Locale.ROOT).contains(query)
                 || entry.id().toLowerCase(Locale.ROOT).contains(query)).limit(192).toList();
-        var direct = visible.stream().filter(Conversation::direct).toList();
-        int navHeight = Math.max(14, visible.size() * 18 - 4 + (direct.isEmpty() ? 0 : 14));
-        var list = UiNodes.node("nav-scroll", SCROLL).size(SIDEBAR, Math.min(navHeight, Math.max(104, height - 38)));
-        if (visible.isEmpty()) list.add(text("none", word(player, "Чаты не найдены", "No chats found"), SIDEBAR, 14));
-        addConversations(player, list, visible.stream().filter(entry -> !entry.direct()).toList(), selected);
+        var pinnedOrder = backend.pinnedConversations(player);
+        var visibleById = new java.util.HashMap<String, Conversation>();
+        visible.forEach(entry -> visibleById.put(entry.id(), entry));
+        var pinned = pinnedOrder.stream().map(visibleById::get).filter(java.util.Objects::nonNull).toList();
+        var direct = visible.stream().filter(entry -> entry.direct() && !pinnedOrder.contains(entry.id())).toList();
+        var channels = visible.stream().filter(entry -> !entry.direct() && !pinnedOrder.contains(entry.id())).toList();
+        int width = SIDEBAR - 8;
+        int navHeight = Math.max(24, height - NAV_HEADER_HEIGHT);
+        var list = UiNodes.node("nav-scroll", SCROLL).size(width, navHeight);
+        if (visible.isEmpty()) list.add(text("none", word(player, "Чаты не найдены", "No chats found"), width, 16));
+        boolean portraits = portraitsAvailable.test(player);
+        if (!pinned.isEmpty()) {
+            list.add(text("pinned-chats", word(player, "Закреплённые", "Pinned conversations"), width, 12));
+            addConversations(player, list, pinned, selected, width, portraits);
+        }
+        if (!channels.isEmpty()) {
+            list.add(text("channel-chats", word(player, "Каналы", "Channels"), width, 12));
+            addConversations(player, list, channels, selected, width, portraits);
+        }
         if (!direct.isEmpty()) {
-            list.add(text("direct-chats", word(player, "Личные", "Direct messages"), SIDEBAR, 10));
-            addConversations(player, list, direct, selected);
+            list.add(text("direct-chats", word(player, "Личные", "Direct messages"), width, 12));
+            addConversations(player, list, direct, selected, width, portraits);
         }
         return sidebar.add(list.build()).build();
     }
 
-    private void addConversations(Player player, UiNodes.Builder list, List<Conversation> entries, Conversation selected) {
+    private void addConversations(Player player, UiNodes.Builder list, List<Conversation> entries, Conversation selected,
+                                  int width, boolean portraits) {
         for (Conversation entry : entries) {
             boolean active = entry.id().equals(selected.id());
             String key = "channel-" + scopeKey(entry.id());
             String name = title(player, entry);
-            String mark = channelMark(entry);
-            list.add(UiNodes.node(key, ROW).size(SIDEBAR, 14).text(name).tooltip(name)
+            var card = UiNodes.node(key + "-card", PANEL).size(width, NAV_ROW_HEIGHT);
+            if (portraits && entry.peer() != null && entry.label().matches("[A-Za-z0-9_]{1,16}")) {
+                card.add(UiNodes.node(key + "-avatar", PLAYER_PORTRAIT).at(5, 4).size(16, 16)
+                        .playerPortrait(new UiPlayerPortrait(entry.peer(), entry.label())).build());
+            } else {
+                card.add(UiNodes.node(key + "-icon", CANVAS).at(6, 5).size(14, 14)
+                        .canvas(entry.direct() ? DIRECT_ICON : CHANNEL_ICON).build());
+            }
+            card.add(UiNodes.node(key, ROW).at(24, 0).size(width - 24, NAV_ROW_HEIGHT).text(name).tooltip(name)
                     .selected(active).action(action("channel"))
-                    .add(label(key + "-label", (active ? "› " : "") + mark + " " + name, 1, 3, SIDEBAR - 7, 10)).build());
+                    .add(label(key + "-label", name, 4, 7, width - 32, 10)).build());
+            list.add(card.build());
         }
     }
 
     private UiDocument.Node thread(Player player, Window view, Conversation selected, List<MeasuredList.Row> rows,
                                    int feedHeight, String status, boolean reply, boolean picker, boolean viewport,
-                                   String callSummary) {
+                                   String callSummary, UiPresentation style) {
         String title = title(player, selected);
         int callHeight = callSummary == null || callSummary.isBlank() ? 0 : 16;
         var pane = UiNodes.node("thread", COLUMN).size(THREAD, 172 + callHeight).tooltip(viewport ? UiDocument.GROW : "");
@@ -147,13 +203,31 @@ final class Dev38MessengerLayout {
                     .tooltip(word(player, "Открыть активный звонок", "Open active call"))
                     .action(action("calls")).build());
         }
-        pane.add(surface("thread-accent", 0, 0, THREAD, 1, color(selected)), threadHeader(player, view, selected, viewport));
+        pane.add(UiNodes.node("thread-accent", CANVAS).size(THREAD, 2)
+                        .canvas(AuroraTheme.accent(style)).build(), threadHeader(player, view, selected, viewport));
+        if (view.searchOpen && view.filtersOpen) pane.add(historyFilters(player, view));
         var sides = new StringBuilder(BUBBLE_SIDES);
         var viewer = player.getUniqueId();
         for (Row row : view.rows) sides.append(viewer.equals(row.authorId()) ? '1' : '0');
+        int rowHeight = switch (backend.preference(player, "density", "standard")) {
+            case "compact" -> 26;
+            case "comfortable" -> 44;
+            default -> ROW_HEIGHT;
+        };
+        var textSize = backend.preference(player, "textsize", "standard");
+        MeasuredList.TextLayout textLayout = view.schema >= MeasuredList.TEXT_LAYOUT_SCHEMA
+                ? new MeasuredList.TextLayout(limit(view.search, 100), switch (textSize) {
+                    case "small" -> 9;
+                    case "large" -> 13;
+                    default -> 9;
+                }, switch (textSize) {
+                    case "small" -> NAMESPACE + ":regular_small";
+                    case "large" -> NAMESPACE + ":regular_large";
+                    default -> "";
+                }) : null;
         pane.add(UiNodes.node("history", MEASURED_LIST).size(THREAD, feedHeight).action(action("history")).text(title)
                 .tooltip(sides.toString())
-                .measuredList(new MeasuredList(view.generation, view.before, view.after, PAGE_SIZE, ROW_HEIGHT, true, rows)).build());
+                .measuredList(new MeasuredList(view.generation, view.before, view.after, PAGE_SIZE, rowHeight, true, rows, textLayout)).build());
         if (!status.isEmpty()) {
             var statusRow = UiNodes.node("status-row", ROW).size(THREAD, 14)
                     .add(text("status", status, 170, 14));
@@ -170,25 +244,56 @@ final class Dev38MessengerLayout {
         int infoWidth = view.searchOpen ? 105 : call.isEmpty() ? 190 : 126;
         var info = UiNodes.node("thread-info", COLUMN).size(infoWidth, 21).insets(0, 0, 0, 0, 2)
                 .tooltip(viewport ? UiDocument.GROW : "")
-                .add(text("thread-title", channelMark(selected) + " " + title(player, selected), infoWidth, 10),
+                .add(text("thread-title", title(player, selected), infoWidth, 10),
                         text("thread-audience", audience(player, selected), infoWidth, 10));
         var header = UiNodes.node("thread-header", ROW).size(THREAD, 21).add(info.build());
         if (view.searchOpen) {
             header.add(search("search", view.search, 0, 0, 73, word(player, "Поиск по переписке", "Search messages")),
+                    toolArea("history-filter-tools", tool("history-filters", 0, 0, view.historyFilter.active() ? "●" : "≡",
+                            word(player, "Фильтры поиска", "Search filters"))),
                     toolArea("search-tools", tool("history-search", 0, 0, "×", word(player, "Закрыть поиск", "Close search"))));
         } else {
             if (!call.isEmpty()) header.add(UiNodes.node("conversation-call", BUTTON).size(70, 14)
                     .text(call).action(action("conversation-call")).build());
+            if (selected.peer() != null || selected.id().startsWith("group_") || selected.id().startsWith("space_"))
+                header.add(toolArea("profile-tools", tool("conversation-profile", 0, 0, "ⓘ",
+                        word(player, "Информация о чате", "Conversation info"))));
+            if (!selected.direct()) header.add(toolArea("pin-tools", tool("conversation-pins", 0, 0, "≡",
+                    word(player, "Закреплённые сообщения", "Pinned messages"))));
+            boolean pinned = backend.pinnedConversations(player).contains(selected.id());
+            header.add(toolArea("conversation-pin-tools", tool("conversation-pin", 0, 0, pinned ? "★" : "☆", pinned
+                    ? word(player, "Открепить диалог", "Unpin conversation") : word(player, "Закрепить диалог", "Pin conversation"))));
             header.add(toolArea("search-tools", tool("history-search", 0, 0, "⌕", word(player, "Поиск по переписке", "Search messages"))));
         }
         return header.build();
     }
 
+    private UiDocument.Node historyFilters(Player player, Window view) {
+        var kinds = List.of(option("ANY", word(player, "Любой тип", "Any type")), option("TEXT", word(player, "Текст", "Text")),
+                option("IMAGE", word(player, "Фото", "Image")), option("GIF", "GIF"),
+                option("VOICE", word(player, "Голосовые", "Voice")), option("FILE", word(player, "Файлы", "Files")),
+                option("STICKER", word(player, "Стикеры", "Stickers")), option("CARD", word(player, "Карточки", "Cards")));
+        var fields = UiNodes.node("history-filter-fields", ROW).size(THREAD, 18)
+                .add(search("history-author", view.filterAuthor, 0, 0, 83, word(player, "Ник автора", "Author name")),
+                        UiNodes.node("history-kind", DROPDOWN).size(107, 16)
+                                .text(word(player, "Тип", "Type")).choices(kinds, view.filterKind.isEmpty() ? "ANY" : view.filterKind)
+                                .action(action("history-kind")).build());
+        var dates = UiNodes.node("history-filter-dates", ROW).size(THREAD, 18)
+                .add(search("history-from", view.filterFrom, 0, 0, 61, word(player, "От · ГГГГ-ММ-ДД", "From · YYYY-MM-DD")),
+                        search("history-until", view.filterUntil, 0, 0, 61, word(player, "До · ГГГГ-ММ-ДД", "Through · YYYY-MM-DD")),
+                        collectionButton("history-apply", word(player, "Применить", "Apply"), 0, 0, 60, true),
+                        collectionButton("history-reset", word(player, "Сброс", "Reset"), 0, 0, 39, true));
+        return UiNodes.node("history-filter-panel", COLUMN).size(THREAD, FILTER_HEIGHT).add(fields.build(), dates.build()).build();
+    }
+
     private UiDocument.Node composer(Player player, Window view, boolean picker, boolean viewport) {
         int maxText = Math.clamp(backend.maxDraftCodePoints(player), 1, 2047);
-        boolean buttons = viewport && view.edit == null && view.attachment == null;
+        boolean modernDraft = view.schema >= MeasuredList.MEDIA_COLLECTION_SCHEMA;
+        boolean buttons = viewport && view.edit == null && view.canStage();
         boolean send = view.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
-        int draftWidth = buttons ? THREAD - (view.schema >= 38 ? 108 : 144) : !picker && view.attachment != null ? THREAD - TOOL_SIZE - 4 : THREAD;
+        boolean files = view.schema >= MediaView.FILE_SCHEMA && backend.allowsAttachment(player, view.conversation, "FILE");
+        int draftWidth = buttons ? THREAD - (view.schema >= 38 && !files ? 108 : 144)
+                : !modernDraft && !picker && !view.draftMedia.isEmpty() ? THREAD - TOOL_SIZE - 4 : THREAD;
         if (send) draftWidth -= 25;
         var inputRow = UiNodes.node(picker || viewport ? "compose-input" : "composer", ROW).size(THREAD, DRAFT_HEIGHT)
                 .add(UiNodes.node("draft", LOCAL_DRAFT).size(draftWidth, DRAFT_HEIGHT)
@@ -198,7 +303,7 @@ final class Dev38MessengerLayout {
                         .action(action("submit"))
                         .draft(new UiDraft(scopeKey(view.conversation), Math.min(4094, maxText * 4), maxText, true,
                                 view.reply == null ? "" : view.reply.toString(),
-                                view.attachment == null ? List.of() : List.of(view.attachment.toString()))).build());
+                                view.draftMedia.keySet().stream().map(UUID::toString).toList())).build());
         if (buttons && view.schema >= 38) {
             inputRow.add(attachmentButton(player, view, UploadKind.PHOTO, backend.allowsAttachment(player, view.conversation, "IMAGE")),
                     UiNodes.node("attach-expressions", BUTTON).size(32, DRAFT_HEIGHT)
@@ -206,19 +311,58 @@ final class Dev38MessengerLayout {
                             .tooltip("bridge.icon/1:expressions").buttonState(expressionPicker(view))
                             .action(action("attach-expressions")).build(),
                     attachmentButton(player, view, UploadKind.VOICE, backend.allowsAttachment(player, view.conversation, "VOICE")));
+            if (files) inputRow.add(attachmentButton(player, view, UploadKind.FILE, true));
         } else if (buttons) {
             for (UploadKind kind : List.of(UploadKind.PHOTO, UploadKind.VOICE, UploadKind.GIF, UploadKind.STICKER))
                 inputRow.add(attachmentButton(player, view, kind, backend.allowsAttachment(player, view.conversation, kind.content)));
-        } else if (view.attachment != null) {
+        } else if (!modernDraft && !view.draftMedia.isEmpty()) {
             inputRow.add(toolArea("attachment-tools", tool("clear-attachment", 0, 0, "×", word(player, "Снять вложение", "Remove attachment"))));
         }
         if (send) inputRow.add(UiNodes.node("send-draft", BUTTON).size(22, DRAFT_HEIGHT)
                 .text(word(player, "Отправить", "Send")).tooltip("bridge.icon/1:send:draft").action(action("submit")).build());
-        if (!picker) return inputRow.build();
-        var container = UiNodes.node("composer", COLUMN).size(THREAD, DRAFT_HEIGHT + 4 + pickerHeight(view));
-        if (expressionPicker(view)) return container.add(expressions(player, view), inputRow.build()).build();
-        var pickerNode = view.uploadKind == UploadKind.STICKER ? stickers(player, view) : upload(player, view);
-        return container.add(inputRow.build(), pickerNode).build();
+        boolean staged = modernDraft && !view.draftMedia.isEmpty();
+        if (!picker && !staged) return inputRow.build();
+        int height = DRAFT_HEIGHT + (picker ? 4 + pickerHeight(view) : 0) + (staged ? 4 + draftMediaHeight(view, picker) : 0);
+        var container = UiNodes.node("composer", COLUMN).size(THREAD, height);
+        if (staged) container.add(draftMedia(player, view, picker));
+        if (picker && expressionPicker(view)) container.add(expressions(player, view));
+        container.add(inputRow.build());
+        if (picker && !expressionPicker(view)) container.add(view.uploadKind == UploadKind.STICKER ? stickers(player, view) : upload(player, view));
+        return container.build();
+    }
+
+    private static int draftMediaHeight(Window view, boolean picker) { return view.draftPreview == null || picker ? 35 : 70; }
+
+    private UiDocument.Node draftMedia(Player player, Window view, boolean picker) {
+        var tray = UiNodes.node("draft-media", COLUMN).size(THREAD, draftMediaHeight(view, picker));
+        var buttons = UiNodes.node("draft-media-options", ROW).size(THREAD, 14);
+        int i = 0;
+        for (var item : view.draftMedia.entrySet()) {
+            String key = "draft-media-" + item.getKey();
+            String label = draftMediaLabel(player, item.getValue());
+            buttons.add(UiNodes.node(key, BUTTON).size(20, 14).text(Integer.toString(++i)).tooltip(label)
+                    .buttonState(item.getKey().equals(view.draftSelected)).action(action(key)).build());
+        }
+        tray.add(buttons.build());
+        var selected = view.draftMedia.get(view.draftSelected);
+        if (selected != null) tray.add(UiNodes.node("draft-media-detail", ROW).size(THREAD, 16)
+                .add(UiNodes.node("draft-media-label", TEXT).size(THREAD - 28, 14).text(draftMediaLabel(player, selected))
+                                .tooltip(UiDocument.GROW).build(),
+                        UiNodes.node("clear-attachment", BUTTON).size(22, 14).text("×")
+                                .tooltip(word(player, "Убрать выбранное вложение", "Remove selected attachment"))
+                                .action(action("clear-attachment")).build()).build());
+        if (!picker && view.draftPreview != null) tray.add(UiNodes.node("draft-picture", MEDIA_VIEW).size(59, 31).media(view.draftPreview).build());
+        return tray.build();
+    }
+
+    private static String draftMediaLabel(Player player, ru.expertchat.media.MediaAttachment attachment) {
+        return switch (attachment.kind()) {
+            case FILE -> limit(attachment.fileName(), 40);
+            case IMAGE -> word(player, "Изображение", "Image");
+            case GIF -> "GIF";
+            case STICKER -> word(player, "Стикер", "Sticker");
+            case VOICE -> word(player, "Голосовое сообщение", "Voice message");
+        } + " · " + Math.max(1, Math.ceilDiv(attachment.size(), 1024)) + " KiB";
     }
 
     private static boolean expressionPicker(Window view) {
@@ -229,19 +373,22 @@ final class Dev38MessengerLayout {
         int height = switch (view.uploadKind == null ? UploadKind.PHOTO : view.uploadKind) {
             case STICKER -> STICKER_HEIGHT;
             case EMOJI -> 48;
+            case VOICE -> VOICE_HEIGHT;
             default -> ATTACHMENT_HEIGHT;
         };
         return expressionPicker(view) ? height + EXPRESSION_TABS_HEIGHT + COLUMN_GAP : height;
     }
 
     private UiDocument.Node upload(Player player, Window view) {
-        if (view.input == null) return text("upload-status", word(player, "Подключаю загрузку…", "Preparing upload…"), THREAD, ATTACHMENT_HEIGHT);
+        int height = view.uploadKind == UploadKind.VOICE ? VOICE_HEIGHT : ATTACHMENT_HEIGHT;
+        if (view.input == null) return text("upload-status", word(player, "Подключаю загрузку…", "Preparing upload…"), THREAD, height);
         String label = switch (view.uploadKind == null ? UploadKind.PHOTO : view.uploadKind) {
             case VOICE -> word(player, "Голосовое сообщение", "Voice message");
+            case FILE -> word(player, "Файл", "File");
             case GIF -> "GIF";
             default -> word(player, "Фото", "Photo");
         };
-        return UiNodes.node("attach", ATTACHMENT_INPUT).size(THREAD, ATTACHMENT_HEIGHT)
+        return UiNodes.node("attach", ATTACHMENT_INPUT).size(THREAD, height)
                 .text(label).action(action("attach")).attachment(view.input).build();
     }
 
@@ -335,6 +482,7 @@ final class Dev38MessengerLayout {
         String label = switch (kind) {
             case PHOTO -> word(player, "Фото", "Photo");
             case VOICE -> word(player, "Записать голосовое", "Record voice note");
+            case FILE -> word(player, "Прикрепить файл", "Attach a file");
             case GIF -> "GIF";
             case STICKER -> word(player, "Стикеры", "Stickers");
             case EMOJI -> word(player, "Эмодзи", "Emoji");
@@ -342,6 +490,7 @@ final class Dev38MessengerLayout {
         String hint = switch (kind) {
             case PHOTO -> "bridge.icon/1:photo";
             case VOICE -> "bridge.icon/1:microphone";
+            case FILE -> "bridge.icon/1:file";
             default -> label;
         };
         boolean available = kind == UploadKind.STICKER ? view.stickersAvailable : view.mediaAvailable;
@@ -351,14 +500,6 @@ final class Dev38MessengerLayout {
 
     private static UiDocument.Node toolArea(String key, UiDocument.Node button) {
         return UiNodes.node(key, CANVAS).size(TOOL_SIZE, 14).canvas(new UiCanvas.Scene(List.of())).add(button).build();
-    }
-
-    private static String channelMark(Conversation conversation) {
-        return switch (conversation.id()) {
-            case "local" -> "[L]";
-            case "global" -> "[G]";
-            default -> conversation.direct() ? "@" : "#";
-        };
     }
 
     private static String title(Player player, Conversation conversation) {
@@ -382,15 +523,9 @@ final class Dev38MessengerLayout {
         return word(player, "Канал сервера", "Server channel");
     }
 
-    private static int color(Conversation conversation) {
-        if (conversation.radius() >= 0) return LOCAL;
-        return conversation.symbol().isEmpty() ? 0xFF79DFFF : GLOBAL;
-    }
-
-    private static UiDocument.Node surface(String key, int x, int y, int width, int height, int color) {
-        var edge = new UiCanvas.Mark("edge", UiCanvas.Shape.LINE,
-                List.of(new UiCanvas.Point(.01, 0), new UiCanvas.Point(.99, 0)), 0, .012, color, UiCanvas.Motion.STILL);
-        return UiNodes.node(key, CANVAS).at(x, y).size(width, height).canvas(new UiCanvas.Scene(List.of(edge))).build();
+    private static UiCanvas.Mark iconLine(String key, double x1, double y1, double x2, double y2) {
+        return new UiCanvas.Mark(key, UiCanvas.Shape.LINE, List.of(new UiCanvas.Point(x1, y1), new UiCanvas.Point(x2, y2)),
+                0, .08, AuroraTheme.PRIMARY, UiCanvas.Motion.STILL);
     }
 
     private static UiDocument.Node panel(String key, int x, int y, int width, int height) {
@@ -411,7 +546,7 @@ final class Dev38MessengerLayout {
         String activity = backend.activityLabel(player, view.conversation);
         if (activity != null && !activity.isBlank()) return limit(activity, 160);
         if (!view.loaded) return word(player, "Загрузка истории…", "Loading history…");
-        if (view.rows.isEmpty() && !view.search.isEmpty()) return word(player, "Ничего не найдено.", "No matching messages.");
+        if (view.rows.isEmpty() && view.searching()) return word(player, "Ничего не найдено.", "No matching messages.");
         if (!selected.writable()) return word(player, "Только чтение", "Read only");
         if (view.rows.isEmpty()) return word(player, "Пока нет сообщений", "No messages yet");
         return "";
@@ -428,9 +563,11 @@ final class Dev38MessengerLayout {
                 .ifPresent(other -> body.append("↪ ").append(limit(other.author() + ": " + other.text(), 95)).append('\n'));
         body.append(row.text());
         if (row.reactions() != null && !row.reactions().isBlank()) body.append("  ").append(row.reactions());
+        var media = row.attachments().stream().filter(item -> showMedia || !item.image()).map(item -> view.mediaRefs.get(item.id()))
+                .filter(java.util.Objects::nonNull).limit(view.schema >= MeasuredList.MEDIA_COLLECTION_SCHEMA ? MeasuredList.MAX_ROW_MEDIA : 1).toList();
         return new MeasuredList.Row(row.id().toString(), row.version(), limit(body.toString(), 1024),
-                menu(player, conversation, row), row.attachmentId() == null || !showMedia && !"VOICE".equalsIgnoreCase(row.kind())
-                        ? null : view.mediaRefs.get(row.attachmentId()));
+                menu(player, conversation, row), media.isEmpty() ? null : media.getFirst(),
+                media.size() < 2 ? List.of() : media.subList(1, media.size()));
     }
 
     private ActionMenu menu(Player player, Conversation conversation, Row row) {
@@ -442,8 +579,30 @@ final class Dev38MessengerLayout {
         add(player, conversation, row, items, "delete", "Удалить", "Delete");
         add(player, conversation, row, items, "pin", row.pinned() ? "Открепить" : "Закрепить", row.pinned() ? "Unpin" : "Pin");
         add(player, conversation, row, items, "report", "Пожаловаться", "Report");
-        add(player, conversation, row, items, "card", "Открыть карточку", "View snapshot");
+        add(player, conversation, row, items, "profile", "Профиль автора", "Author profile");
+        if (row.attachments().stream().anyMatch(Attachment::image))
+            items.add(new ActionMenu.Item("gallery", word(player, "Открыть галерею", "Open gallery"), true, action("gallery")));
+        else add(player, conversation, row, items, "card", "Открыть карточку", "View snapshot");
         return new ActionMenu(items);
+    }
+
+    UiDocument gallery(Player player, GalleryFrame frame, MediaView image) {
+        int width = 252;
+        var root = UiNodes.node("gallery-root", PANEL).size(width, 186).text(word(player, "Галерея", "Gallery"))
+                .tooltip("bridge.window/flat/compact/1").presentation(style(player));
+        if (image == null || (long) image.content().width() * image.content().height() > 8L * 1024 * 1024) {
+            root.add(UiNodes.node("gallery-unavailable", TEXT).at(8, 65).size(width - 16, 13)
+                    .text(word(player, "Изображение недоступно.", "Image unavailable.")).build());
+        } else {
+            root.add(UiNodes.node("gallery-image", MEDIA_VIEW).at(8, 2).size(width - 16, 148).media(image).build());
+        }
+        if (!frame.caption().isBlank()) root.add(UiNodes.node("gallery-caption", TEXT).at(8, 150).size(width - 16, 12)
+                .text(limit(frame.caption().replace('\n', ' '), 55)).build());
+        root.add(UiNodes.node("gallery-previous", BUTTON).at(8, 165).size(78, 16).text(word(player, "‹ Назад", "‹ Previous"))
+                .enabled(frame.previous() != null).action(action("gallery-previous")).build(),
+                UiNodes.node("gallery-next", BUTTON).at(width - 86, 165).size(78, 16).text(word(player, "Дальше ›", "Next ›"))
+                        .enabled(frame.next() != null).action(action("gallery-next")).build());
+        return AuroraTheme.window(GALLERY, image == null ? 33 : MediaView.PINNED_HTTPS_SCHEMA, root.build());
     }
 
     private void add(Player player, Conversation conversation, Row row, List<ActionMenu.Item> items,
@@ -461,7 +620,9 @@ final class Dev38MessengerLayout {
             case "delete" -> own || player.hasPermission("expertchat.moderate");
             case "pin" -> player.hasPermission("expertchat.pin");
             case "report" -> !own && player.hasPermission("expertchat.report");
+            case "profile" -> !own && row.authorId() != null;
             case "card" -> "CARD".equalsIgnoreCase(row.kind());
+            case "gallery" -> row.attachments().stream().anyMatch(Attachment::image);
             default -> false;
         };
     }
@@ -470,39 +631,368 @@ final class Dev38MessengerLayout {
         return Set.of("IMAGE", "GIF", "STICKER").stream().anyMatch(value -> value.equalsIgnoreCase(row.kind()));
     }
 
-    UiDocument settings(Player player, int schema) {
-        var body = UiNodes.node("settings-scroll", SCROLL).size(246, 145);
-        boolean voiceVolume = schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
-        if (voiceVolume) {
-            body.add(text("sound-heading", word(player, "Звук", "Audio"), 242, 11),
-                    UiNodes.node("voice-note-volume", SLIDER).size(242, 18)
-                            .text(word(player, "Громкость голосовых (%)", "Voice note volume (%)"))
-                            .tooltip(dev.expertbridge.api.MediaView.VOICE_VOLUME).number(100, 0, 100, 1).build());
+    UiDocument profile(Player player, PeerProfile profile, boolean hasReportContext) {
+        var peer = profile.player();
+        var root = UiNodes.node("profile-root", PANEL).size(245, 142).text(word(player, "Профиль", "Profile"))
+                .tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("profile-surface", 0, 0, 245, 142),
+                        UiNodes.node("profile-avatar", PLAYER_PORTRAIT).at(8, 8).size(34, 34)
+                                .playerPortrait(new UiPlayerPortrait(peer.id(), peer.name())).build(),
+                        label("profile-name", limit(peer.name(), 30), 50, 8, 183, 11),
+                        label("profile-status", profile.online() ? word(player, "В сети", "Online")
+                                : word(player, "Статус недоступен", "Status unavailable"), 50, 21, 183, 10));
+        if (!profile.title().isBlank()) root.add(label("profile-title", limit(profile.title(), 40), 50, 33, 183, 10));
+        if (profile.operator()) root.add(label("profile-role", word(player, "Оператор сервера", "Server operator"), 50, 45, 183, 10));
+        root.add(profileButton("profile-message", word(player, "Написать", "Message"), 8, 62, profile.writable()),
+                profileButton("profile-call", word(player, "Позвонить", "Call"), 126, 62, profile.callable()),
+                profileButton("profile-mute", profile.muted() ? word(player, "Вернуть уведомления", "Unmute alerts")
+                        : word(player, "Заглушить уведомления", "Mute alerts"), 8, 84, true),
+                profileButton("profile-block", word(player, "Заблокировать", "Block"), 126, 84, true));
+        if (hasReportContext && player.hasPermission("expertchat.report")) root.add(profileButton("profile-report",
+                word(player, "Жалоба на сообщение", "Report message"), 8, 106, true));
+        return AuroraTheme.window(PROFILE, 33, root.build());
+    }
+
+    UiDocument groupProfile(Player player, GroupProfile group, int schema) {
+        var root = UiNodes.node("group-profile-root", PANEL).size(245, 201)
+                .text(word(player, "О группе", "Group info")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("group-profile-surface", 0, 0, 245, 201),
+                        UiNodes.node("group-avatar", PLAYER_PORTRAIT).at(8, 8).size(35, 35)
+                                .playerPortrait(new UiPlayerPortrait(group.avatar().id(), group.avatar().name())).build(),
+                        label("group-profile-name", limit(group.name(), 38), 50, 9, 187, 11),
+                        label("group-owner", word(player, "Владелец · ", "Owner · ") + limit(group.owner().name(), 24), 50, 23, 187, 10),
+                        label("group-member-count", word(player, "Участники · ", "Members · ") + group.members().size(), 8, 65, 229, 10),
+                        profileButton("profile-mute", group.muted() ? word(player, "Вернуть уведомления", "Unmute alerts")
+                                : word(player, "Заглушить уведомления", "Mute alerts"), 8, 162, true));
+        if (group.managed()) root.add(profileButton("group-edit", word(player, "Изменить профиль", "Edit profile"), 126, 162, true));
+        root.add(profileButton("group-manage", word(player, "Управление группой", "Manage group"), 8, 182, true));
+        if (!group.description().isBlank()) root.add(UiNodes.node("group-description", TEXT).at(8, 45).size(229, 17)
+                .text(group.description()).tooltip(group.description()).build());
+        var people = UiNodes.node("group-members", SCROLL).size(229, 57);
+        for (var member : group.members().stream().limit(60).toList()) {
+            String key = "group-peer-" + member.id();
+            String role = member.id().equals(group.owner().id()) ? word(player, " · владелец", " · owner")
+                    : group.moderators().contains(member.id()) ? word(player, " · модератор", " · moderator") : "";
+            var row = UiNodes.node(key, BUTTON).size(215, 15).text(limit(member.name() + role, 33))
+                    .enabled(!member.id().equals(player.getUniqueId())).action(action("group-peer"));
+            people.add(row.build());
         }
-        body.add(text("appearance-heading", word(player, "Оформление", "Appearance"), 242, 11),
+        root.add(positionedScroll("group-members-frame", 8, 77, 229, 57, people.build()),
+                collectionButton("group-gallery", word(player, "Галерея", "Gallery"), 8, 139, 68, true),
+                collectionButton("group-files", word(player, "Файлы", "Files"), 85, 139, 68, schema >= MediaView.FILE_SCHEMA),
+                collectionButton("group-pins", word(player, "Закрепы", "Pins"), 162, 139, 75, true));
+        return AuroraTheme.window(PROFILE, 33, root.build());
+    }
+
+    UiDocument manageGroup(Player player, Window view, GroupProfile group, List<DirectRecipient> candidates) {
+        int width = 258;
+        var root = UiNodes.node("group-manage-root", PANEL).size(width, 125)
+                .text(word(player, "Управление группой", "Manage group")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("group-manage-surface", 0, 0, width, 125));
+        if (view.groupConfirmation != null) {
+            String message = switch (view.groupConfirmation) {
+                case TRANSFER -> word(player, "Передать владение группой?", "Transfer group ownership?");
+                case DELETE -> word(player, "Удалить группу?", "Delete the group?");
+                case KICK -> word(player, "Исключить выбранного участника?", "Remove the selected member?");
+                default -> word(player, "Выйти из группы?", "Leave the group?");
+            };
+            root.add(label("group-confirm-question", message, 8, 22, 240, 16),
+                    profileButton("group-manage-back", word(player, "Отмена", "Cancel"), 8, 96, true),
+                    profileButton("group-manage-confirm", word(player, "Подтвердить", "Confirm"), 137, 96, true));
+        } else {
+            UUID actor = player.getUniqueId();
+            var members = group.members().stream().filter(member -> !member.id().equals(actor)).limit(100).toList();
+            if (group.canModerate(actor)) {
+                root.add(manageChoice("group-manage-member", word(player, "Участник", "Member"), members, view.groupMember, 8),
+                        manageChoice("group-manage-invitee", word(player, "Пригласить игрока", "Invite player"), candidates, view.groupInvite, 61));
+                boolean member = members.stream().anyMatch(entry -> entry.id().equals(view.groupMember));
+                boolean moderator = view.groupMember != null && group.moderators().contains(view.groupMember);
+                boolean removable = member && !group.owner().id().equals(view.groupMember) && (group.managed() || !moderator);
+                root.add(collectionButton("manage-kick", word(player, "Исключить", "Remove"), 8, 31, 69, removable),
+                        collectionButton("manage-invite", word(player, "Пригласить", "Invite"), 175, 81, 75,
+                                candidates.stream().anyMatch(candidate -> candidate.id().equals(view.groupInvite))));
+                if (group.managed()) root.add(
+                        collectionButton(moderator ? "manage-demote" : "manage-promote",
+                                moderator ? word(player, "Снять роль", "Remove role") : word(player, "Модератор", "Make moderator"),
+                                83, 31, 80, member),
+                        collectionButton("manage-transfer", word(player, "Передать", "Transfer"), 169, 31, 81, member));
+            }
+            root.add(collectionButton("group-manage-back", word(player, "Назад", "Back"), 8, 104, 70, true),
+                    collectionButton(group.managed() ? "manage-delete" : "manage-leave",
+                            group.managed() ? word(player, "Удалить группу", "Delete group") : word(player, "Выйти из группы", "Leave group"),
+                            137, 104, 113, true));
+        }
+        return AuroraTheme.window(PROFILE, 33, root.build());
+    }
+
+    private static UiDocument.Node manageChoice(String key, String label, List<DirectRecipient> people, UUID selected, int y) {
+        var choices = new ArrayList<UiDocument.Option>();
+        choices.add(option("none", "—"));
+        for (var person : people) choices.add(option(person.id().toString(), limit(person.name(), 48)));
+        String value = people.stream().anyMatch(person -> person.id().equals(selected)) ? selected.toString() : "none";
+        return UiNodes.node(key, DROPDOWN).at(8, y).size(242, 17).text(label).action(action(key)).choices(choices, value).build();
+    }
+
+    UiDocument collection(Player player, Page page, boolean files, List<MediaView> attachments, boolean newer) {
+        int width = 270;
+        var list = UiNodes.node("collection-list", SCROLL).size(width - 16, 126);
+        if (files) {
+            for (var item : attachments) list.add(UiNodes.node("collection-file-" + item.content().id(), MEDIA_VIEW)
+                    .size(width - 23, 30).media(item).build());
+        } else {
+            for (var row : page.rows()) {
+                String title = row.author() + " · " + row.text().replace('\n', ' ');
+                list.add(collectionButton("collection-jump-" + row.id(), limit(title, 59), 0, 0, width - 23, true));
+            }
+        }
+        if (files ? attachments.isEmpty() : page.rows().isEmpty()) list.add(text("collection-empty",
+                files ? word(player, "Нет доступных файлов", "No files available")
+                        : word(player, "Нет закреплённых сообщений", "No pinned messages"), width - 23, 15));
+        var root = UiNodes.node("collection-root", PANEL).size(width, 163).tooltip(FLAT_WINDOW).presentation(style(player))
+                .text(files ? word(player, "Общие файлы", "Shared files") : word(player, "Закреплённые сообщения", "Pinned messages"))
+                .add(panel("collection-surface", 0, 0, width, 163),
+                        positionedScroll("collection-list-frame", 8, 8, width - 16, 126, list.build()),
+                        collectionButton("collection-back", word(player, "Назад", "Back"), 8, 140, 48, true),
+                        collectionButton("collection-refresh", "↻", 61, 140, 22, true),
+                        collectionButton("collection-newer", word(player, "‹ Новее", "‹ Newer"), 100, 140, 74, newer),
+                        collectionButton("collection-older", word(player, "Старше ›", "Older ›"), 183, 140, 79, !page.before().isEmpty()));
+        return AuroraTheme.window(PROFILE, files ? MediaView.FILE_SCHEMA : 33, root.build());
+    }
+
+    UiDocument globalSearch(Player player, String query, List<Conversation> conversations, List<DirectRecipient> peers,
+                            List<SearchHit> messages, boolean loading) {
+        int width = 306;
+        var results = UiNodes.node("global-results", SCROLL).size(width - 16, 127);
+        if (!peers.isEmpty()) {
+            results.add(text("global-players", word(player, "Игроки", "Players"), width - 22, 12));
+            for (var peer : peers) results.add(collectionButton("global-peer-" + peer.id(), peer.name(), 0, 0, width - 22, true));
+        }
+        for (String category : List.of("direct", "group", "channel")) {
+            var entries = conversations.stream().filter(entry -> category.equals(entry.direct() ? "direct"
+                    : entry.id().startsWith("group_") ? "group" : "channel")).toList();
+            if (entries.isEmpty()) continue;
+            String label = switch (category) {
+                case "direct" -> word(player, "Диалоги", "Direct messages");
+                case "group" -> word(player, "Группы", "Groups");
+                default -> word(player, "Каналы", "Channels");
+            };
+            results.add(text("global-" + category, label, width - 22, 12));
+            for (var entry : entries) results.add(collectionButton("global-chat-" + scopeKey(entry.id()),
+                    limit(entry.label(), 48), 0, 0, width - 22, true));
+        }
+        if (!messages.isEmpty()) {
+            results.add(text("global-messages", word(player, "Сообщения", "Messages"), width - 22, 12));
+            for (var hit : messages) {
+                String excerpt = hit.conversation() + " · " + hit.message().author() + ": " + hit.message().text().replace('\n', ' ');
+                results.add(collectionButton("global-message-" + hit.message().id(), limit(excerpt, 65), 0, 0, width - 22, true));
+            }
+        } else if (loading) results.add(text("global-searching", word(player, "Ищу сообщения…", "Searching messages…"), width - 22, 16));
+        else if (query.isBlank()) results.add(text("global-prompt", word(player, "Ник, название или текст сообщения", "Player, chat name or message text"), width - 22, 16));
+        else if (peers.isEmpty() && conversations.isEmpty())
+            results.add(text("global-no-results", word(player, "Совпадений нет", "No matches"), width - 22, 16));
+        return AuroraTheme.window(GLOBAL_SEARCH, 33, UiNodes.node("global-search-root", PANEL).size(width, 160)
+                .text(word(player, "Поиск по ExpertChat", "Search ExpertChat")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("global-surface", 0, 0, width, 160),
+                        search("global-query", query, 8, 7, width - 16, word(player, "От 3 символов для поиска сообщений", "3 characters for message search")),
+                        positionedScroll("global-results-frame", 8, 26, width - 16, 127, results.build())).build());
+    }
+
+    private static UiDocument.Node collectionButton(String key, String title, int x, int y, int width, boolean enabled) {
+        return UiNodes.node(key, BUTTON).at(x, y).size(width, 16).text(title).enabled(enabled).action(action(key)).build();
+    }
+
+    private static UiDocument.Node positionedScroll(String key, int x, int y, int width, int height, UiDocument.Node scroll) {
+        return UiNodes.node(key, PANEL).at(x, y).size(width, height).add(scroll).build();
+    }
+
+    UiDocument editGroupProfile(Player player, Window view, GroupProfile group) {
+        var members = new ArrayList<UiDocument.Option>();
+        members.add(option(group.avatar().id().toString(), group.avatar().name()));
+        group.members().stream().filter(member -> !member.id().equals(group.avatar().id())).limit(46)
+                .forEach(member -> members.add(option(member.id().toString(), member.name())));
+        String avatar = view.groupAvatar.toString();
+        return AuroraTheme.window(PROFILE, 33, UiNodes.node("group-edit-root", PANEL).size(245, 125)
+                .text(word(player, "Профиль группы", "Group profile")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("group-edit-surface", 0, 0, 245, 125),
+                        label("group-edit-name-label", word(player, "Название", "Name"), 8, 7, 229, 10),
+                        search("group-edit-name", view.groupLabel, 8, 19, 229, word(player, "До 48 символов", "Up to 48 characters")),
+                        label("group-edit-description-label", word(player, "Описание", "Description"), 8, 36, 229, 10),
+                        search("group-edit-description", view.groupDescription, 8, 48, 229, word(player, "До 140 символов", "Up to 140 characters")),
+                        UiNodes.node("group-edit-avatar", DROPDOWN).at(8, 68).size(229, 17)
+                                .text(word(player, "Аватар участника", "Member avatar")).action(action("group-edit-avatar"))
+                                .choices(members, avatar).build(),
+                        profileButton("group-edit-cancel", word(player, "Отмена", "Cancel"), 8, 101, true),
+                        profileButton("group-edit-save", word(player, "Сохранить", "Save"), 126, 101, true)).build());
+    }
+
+    private static UiDocument.Node profileButton(String key, String title, int x, int y, boolean enabled) {
+        return UiNodes.node(key, BUTTON).at(x, y).size(112, 17).text(title).enabled(enabled).action(action(key)).build();
+    }
+
+    enum SettingsTab {
+        APPEARANCE("Внешний вид", "Appearance"), NOTIFICATIONS("Уведомления", "Notifications"),
+        AUDIO("Аудио", "Audio"), PRIVACY("Приватность", "Privacy"),
+        KEYBINDS("Горячие клавиши", "Key bindings"), PERFORMANCE("Производительность", "Performance");
+
+        final String ru;
+        final String en;
+
+        SettingsTab(String ru, String en) {
+            this.ru = ru;
+            this.en = en;
+        }
+
+        String key() { return "settings-tab-" + name().toLowerCase(Locale.ROOT); }
+    }
+
+    UiDocument settings(Player player, Window view) {
+        if (view.hudDraft != null) return hudEditor(player, view.hudDraft);
+        int width = 340;
+        int height = 163;
+        var tab = view.settingsTab;
+        var sidebar = UiNodes.node("settings-nav", PANEL).at(7, 9).size(99, height - 18);
+        int tabY = 0;
+        for (var item : SettingsTab.values()) {
+            var button = UiNodes.node(item.key(), BUTTON).at(0, tabY).size(99, 18).text(word(player, item.ru, item.en))
+                    .action(action(item.key()));
+            if (view.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA) button.buttonState(item == tab);
+            sidebar.add(button.build());
+            tabY += 21;
+        }
+        var body = UiNodes.node("settings-scroll", SCROLL).size(219, height - 31);
+        boolean voiceVolume = view.schema >= dev.expertbridge.api.ChatSurface.INLINE_SCHEMA;
+        if (tab == SettingsTab.APPEARANCE && scaleAvailable.test(player)) body.add(
+                choice("uiscale", word(player, "Масштаб интерфейса", "Interface scale"), backend.preference(player, "uiscale", "100"),
+                        List.of(option("80", "80%"), option("90", "90%"), option("100", "100%"), option("110", "110%"), option("120", "120%"))),
+                clientSettings("hud-editor", word(player, "Редактор расположения HUD", "Edit HUD positions"), ""));
+        switch (tab) {
+            case APPEARANCE -> body.add(
                 choice("theme", word(player, "Тема", "Theme"), backend.preference(player, "theme", "dark"),
-                        List.of(option("dark", word(player, "Тёмная", "Dark")), option("light", word(player, "Светлая", "Light")))),
+                        List.of(option("dark", "Aurora Dark"), option("light", "Aurora Light"))),
+                choice("accent", word(player, "Акцент", "Accent"), AuroraTheme.accentChoice(backend.preference(player, "accent", "#8DC7F1")),
+                        List.of(option("blue", word(player, "Голубой", "Blue")), option("lilac", word(player, "Лиловый", "Lilac")),
+                                option("pink", word(player, "Розовый", "Pink")))),
+                search("customaccent", backend.preference(player, "accent", "#8DC7F1"), 0, 0, 211,
+                        word(player, "Свой цвет #RRGGBB", "Custom color #RRGGBB")),
+                toggle(player, "glass", "Стекло", "Glass", true),
+                toggle(player, "blur", "Размытие фона", "Background blur", true),
+                choice("shadowstrength", word(player, "Интенсивность тени", "Shadow intensity"), backend.preference(player, "shadowstrength", "45"),
+                        List.of(option("20", "20%"), option("45", "45%"), option("70", "70%"))),
+                choice("uiopacity", word(player, "Непрозрачность окна", "Window opacity"), backend.preference(player, "uiopacity", "91"),
+                        List.of(option("70", "70%"), option("91", "91%"), option("100", "100%"))),
+                choice("density", word(player, "Плотность сообщений", "Message density"), backend.preference(player, "density", "standard"),
+                        List.of(option("compact", word(player, "Плотно", "Compact")),
+                                option("standard", word(player, "Обычно", "Standard")),
+                                option("comfortable", word(player, "Свободно", "Comfortable")))),
+                choice("textsize", word(player, "Размер текста сообщений", "Message text size"), backend.preference(player, "textsize", "standard"),
+                        List.of(option("small", word(player, "Мелкий", "Small")), option("standard", word(player, "Средний", "Standard")),
+                                option("large", word(player, "Крупный", "Large")))),
+                toggle(player, "reducedmotion", "Уменьшить движение", "Reduce motion", false),
+                text("hud-heading", word(player, "Игровой интерфейс", "Game HUD"), 211, 11),
+                toggle(player, "compacthud", "Компактный чат", "Compact chat", false),
+                toggle(player, "callhud", "Индикатор звонка", "Call overlay", true),
+                choice("hudopacity", word(player, "Непрозрачность HUD", "HUD opacity"), backend.preference(player, "hudopacity", "80"),
+                        List.of(option("60", "60%"), option("80", "80%"), option("100", "100%"))));
+            case NOTIFICATIONS -> body.add(
+                toggle(player, "mentions", "Упоминания", "Mentions", true),
+                toggle(player, "notifications", "Уведомления каналов", "Channel notifications", true),
+                toggle(player, "directnotices", "Уведомления о личных сообщениях", "Direct-message notifications", true),
+                toggle(player, "noticepreview", "Показывать текст в уведомлении", "Show message previews", true),
+                toggle(player, "donotdisturb", "Не беспокоить", "Do not disturb", false),
+                choice("noticetime", word(player, "Время уведомления", "Notification duration"), backend.preference(player, "noticetime", "5000"),
+                        List.of(option("3000", "3 s"), option("5000", "5 s"), option("8000", "8 s"))),
+                choice("noticevolume", word(player, "Громкость уведомлений", "Notification volume"), backend.preference(player, "noticevolume", "60"),
+                        List.of(option("0", "0%"), option("30", "30%"), option("60", "60%"), option("100", "100%"))),
+                toggle(player, "calls", "Входящие звонки", "Incoming calls", true),
+                toggle(player, "groupcalls", "Групповые приглашения", "Group invitations", true));
+            case AUDIO -> {
+                if (voiceVolume) {
+                    body.add(clientSettings("settings-audio", word(player, "Устройства и микрофон", "Devices and microphone"), "bridge.voice-devices/1"),
+                            clientSettings("settings-levels", word(player, "Громкость звонков", "Call volume"), "bridge.voice-levels/1"),
+                            UiNodes.node("voice-note-volume", SLIDER).size(211, 18)
+                                    .text(word(player, "Громкость голосовых (%)", "Voice note volume (%)"))
+                                    .tooltip(MediaView.VOICE_VOLUME).number(100, 0, 100, 1).build());
+                }
+            }
+            case PRIVACY -> {
+                body.add(toggle(player, "privatemessages", "Входящие личные сообщения", "Incoming direct messages", true),
+                        toggle(player, "calls", "Входящие звонки", "Incoming calls", true),
+                        toggle(player, "presence", "Показывать присутствие", "Show online status", true),
+                        toggle(player, "typing", "Сообщать, что я печатаю", "Share typing activity", true),
+                        text("blocked-heading", word(player, "Заблокированные игроки", "Blocked players"), 211, 11));
+                var blocked = backend.blockedPlayers(player);
+                int lastPage = Math.max(0, Math.ceilDiv(blocked.size(), 12) - 1);
+                int page = Math.clamp(view.blockedPage, 0, lastPage);
+                if (blocked.isEmpty()) body.add(text("blocked-empty", word(player, "Список пуст", "No blocked players"), 211, 16));
+                for (var peer : blocked.subList(page * 12, Math.min(blocked.size(), (page + 1) * 12))) {
+                    String key = "settings-unblock-" + peer.id();
+                    body.add(UiNodes.node(key, BUTTON).size(211, 16)
+                            .text(word(player, "Разблокировать ", "Unblock ") + limit(peer.name(), 28))
+                            .action(action("settings-unblock")).build());
+                }
+                if (page > 0) body.add(clientSettings("settings-blocked-prev", word(player, "Предыдущая страница", "Previous page"), ""));
+                if (page < lastPage) body.add(clientSettings("settings-blocked-next", word(player, "Следующая страница", "Next page"), ""));
+            }
+            case KEYBINDS -> body.add(clientSettings("settings-keybinds", word(player, "Настроить клавиши ExpertBridge", "Edit ExpertBridge key bindings"), "bridge.key-bindings/1"));
+            case PERFORMANCE -> body.add(
                 choice("quality", word(player, "Детализация стекла", "Glass quality"), backend.preference(player, "quality", "high"),
                         List.of(option("high", word(player, "С преломлением", "With refraction")),
                                 option("balanced", word(player, "Только размытие", "Blur only")), option("low", word(player, "Матовый фон", "Solid")))),
-                choice("accent", word(player, "Акцент", "Accent"), accentChoice(backend.preference(player, "accent", "#79DFFF")),
-                        List.of(option("blue", word(player, "Голубой", "Blue")), option("lilac", word(player, "Лиловый", "Lilac")),
-                                option("pink", word(player, "Розовый", "Pink")))),
-                toggle(player, "glass", "Стекло", "Glass", true),
-                toggle(player, "blur", "Размытие фона", "Background blur", true),
-                toggle(player, "reducedmotion", "Уменьшить движение", "Reduce motion", false),
-                text("content-heading", word(player, "Сообщения", "Messages"), 242, 11),
                 toggle(player, "showimages", "Показывать изображения", "Show images", true),
                 toggle(player, "gifautoplay", "Автозапуск GIF", "Autoplay GIFs", false),
-                toggle(player, "typing", "Сообщать, что я печатаю", "Share typing activity", true),
-                toggle(player, "showtyping", "Показывать печатающих", "Show who is typing", true),
-                text("notice-heading", word(player, "Уведомления и звонки", "Notifications and calls"), 242, 11),
-                toggle(player, "mentions", "Упоминания", "Mentions", true),
-                toggle(player, "notifications", "Уведомления каналов", "Channel notifications", true),
-                toggle(player, "calls", "Входящие звонки", "Incoming calls", true),
-                toggle(player, "groupcalls", "Групповые приглашения", "Group invitations", true));
-        return new UiDocument(SETTINGS, voiceVolume ? dev.expertbridge.api.ChatSurface.INLINE_SCHEMA : 33, UiNodes.node("root", PANEL).size(246, 145)
-                .text(word(player, "Настройки ExpertChat", "ExpertChat settings")).tooltip(FLAT_WINDOW).presentation(style(player)).add(body.build()).build());
+                toggle(player, "showtyping", "Показывать печатающих", "Show who is typing", true));
+        }
+        if (tab == SettingsTab.APPEARANCE && !scaleAvailable.test(player)) {
+            var anchors = List.of(option("TOP_LEFT", word(player, "Сверху слева", "Top left")),
+                    option("TOP_RIGHT", word(player, "Сверху справа", "Top right")),
+                    option("BOTTOM_RIGHT", word(player, "Снизу справа", "Bottom right")));
+            body.add(choice("hudanchor", word(player, "Положение чата", "Chat position"),
+                            backend.preference(player, "hudanchor", "TOP_LEFT"), anchors),
+                    choice("callhudanchor", word(player, "Положение звонка", "Call position"),
+                            backend.preference(player, "callhudanchor", "TOP_RIGHT"), anchors));
+        }
+        var root = UiNodes.node("settings-root", PANEL).size(width, height)
+                .text(word(player, "Настройки ExpertChat", "ExpertChat settings")).tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("settings-surface", 0, 0, width, height), sidebar.build(),
+                        label("settings-section", word(player, tab.ru, tab.en), 113, 8, 216, 12),
+                        positionedScroll("settings-scroll-frame", 113, 24, 219, height - 31, body.build())).build();
+        return AuroraTheme.window(SETTINGS, voiceVolume ? dev.expertbridge.api.ChatSurface.INLINE_SCHEMA : 33, root);
+    }
+
+    private UiDocument hudEditor(Player player, AuroraHudLayout preview) {
+        int width = HUD_PREVIEW_WIDTH + 16;
+        var graph = UiNodes.node("hud-move", GRAPH).at(8, 24).size(HUD_PREVIEW_WIDTH, HUD_PREVIEW_HEIGHT)
+                .action(action("hud-move")).graph(List.of(), true)
+                .add(hudHandle("hud-chat", word(player, "Компактный чат", "Compact chat"), preview.chat()),
+                        hudHandle("hud-call", word(player, "Звонок", "Call"), preview.call()));
+        var root = UiNodes.node("hud-editor-root", PANEL).size(width, 158).text(word(player, "Расположение HUD", "HUD positions"))
+                .tooltip(FLAT_WINDOW).presentation(style(player))
+                .add(panel("hud-editor-surface", 0, 0, width, 158),
+                        label("hud-editor-instruction", word(player, "Перетащи панели на схеме экрана", "Drag the panels on the screen preview"), 8, 7, width - 16, 11),
+                        graph.build(),
+                        collectionButton("hud-cancel", word(player, "Отмена", "Cancel"), 8, 136, 73, true),
+                        collectionButton("hud-reset", word(player, "Сброс", "Reset"), 91, 136, 73, true),
+                        collectionButton("hud-save", word(player, "Сохранить", "Save"), 177, 136, 91, true)).build();
+        return AuroraTheme.window(SETTINGS, UiHudPlacement.POSITION_SCHEMA, root);
+    }
+
+    private static UiDocument.Node hudHandle(String key, String name, AuroraHudLayout.Point point) {
+        int width = hudHandleWidth(key);
+        int x = Math.round(point.x() * (HUD_PREVIEW_WIDTH - width) / 100f);
+        int y = Math.round(point.y() * (HUD_PREVIEW_HEIGHT - HUD_HANDLE_HEIGHT) / 100f);
+        return UiNodes.node(key, BUTTON).at(x, y).size(width, HUD_HANDLE_HEIGHT).text(name).action(action(key)).build();
+    }
+
+    AuroraHudLayout.Point hudPoint(UiGraphs.Move move) {
+        int x = Math.round(100f * move.x() / (HUD_PREVIEW_WIDTH - hudHandleWidth(move.key())));
+        int y = Math.round(100f * move.y() / (HUD_PREVIEW_HEIGHT - HUD_HANDLE_HEIGHT));
+        return new AuroraHudLayout.Point(Math.clamp(x, 0, 100), Math.clamp(y, 0, 100));
+    }
+
+    private static int hudHandleWidth(String key) { return key.equals("hud-chat") ? 104 : 75; }
+
+    private static UiDocument.Node clientSettings(String key, String label, String control) {
+        return UiNodes.node(key, BUTTON).size(211, 18).text(label).tooltip(control).action(action(key)).build();
     }
 
     boolean validPreference(String key, String value) {
@@ -511,25 +1001,22 @@ final class Dev38MessengerLayout {
             case "theme" -> value.equals("dark") || value.equals("light");
             case "quality" -> Set.of("high", "balanced", "low").contains(value);
             case "accent" -> Set.of("blue", "lilac", "pink").contains(value);
+            case "customaccent" -> value.matches("#[0-9a-fA-F]{6}");
+            case "shadowstrength" -> Set.of("20", "45", "70").contains(value);
+            case "uiopacity" -> Set.of("70", "91", "100").contains(value);
+            case "uiscale" -> Set.of("80", "90", "100", "110", "120").contains(value);
+            case "density" -> Set.of("compact", "standard", "comfortable").contains(value);
+            case "textsize" -> Set.of("small", "standard", "large").contains(value);
+            case "noticevolume" -> Set.of("0", "30", "60", "100").contains(value);
+            case "hudanchor", "callhudanchor" -> Set.of("TOP_LEFT", "TOP_RIGHT", "BOTTOM_RIGHT").contains(value);
+            case "hudopacity" -> Set.of("60", "80", "100").contains(value);
+            case "noticetime" -> Set.of("3000", "5000", "8000").contains(value);
             default -> false;
         };
     }
 
     String preferenceValue(String key, String value) {
-        if (!key.equals("accent")) return value;
-        return switch (value) {
-            case "lilac" -> "#C8B6FF";
-            case "pink" -> "#FF99C8";
-            default -> "#79DFFF";
-        };
-    }
-
-    private static String accentChoice(String rgb) {
-        return switch (rgb.toUpperCase(Locale.ROOT)) {
-            case "#C8B6FF" -> "lilac";
-            case "#FF99C8" -> "pink";
-            default -> "blue";
-        };
+        return key.equals("accent") ? AuroraTheme.accentPreference(value) : value;
     }
 
     UiDocument direct(Player player, Window view, List<DirectRecipient> players) {
@@ -572,7 +1059,7 @@ final class Dev38MessengerLayout {
                 .text(view.pickingGroup ? word(player, "Далее · ", "Next · ") + view.groupInvitees.size()
                         : word(player, "Новый групповой чат", "New group chat"))
                 .enabled(!view.pickingGroup || !view.groupInvitees.isEmpty()).action(action("new-group")).build());
-        return new UiDocument(MESSENGER, 33, root.build());
+        return AuroraTheme.window(MESSENGER, 33, root.build());
     }
 
     UiDocument createChannel(Player player, Window view) {
@@ -580,7 +1067,7 @@ final class Dev38MessengerLayout {
         int height = 88;
         String heading = view.pickingGroup ? word(player, "Новый групповой чат", "New group chat")
                 : word(player, "Новый канал", "New channel");
-        return new UiDocument(MESSENGER, 33, UiNodes.node("root", PANEL).size(width, height)
+        return AuroraTheme.window(MESSENGER, 33, UiNodes.node("root", PANEL).size(width, height)
                 .text(heading).tooltip(FLAT_WINDOW).presentation(style(player))
                 .add(panel("new-channel-surface", 0, 0, width, height),
                         search("new-channel-name", view.channelName, 7, 7, 214, word(player, "Название", "Name")),
@@ -607,7 +1094,7 @@ final class Dev38MessengerLayout {
         } else {
             root.add(iconGrid(grid, width, height));
         }
-        return new UiDocument(Dev38Messenger.CARD, 33, root.build());
+        return AuroraTheme.window(Dev38Messenger.CARD, 33, root.build());
     }
 
     private static UiDocument.Node iconGrid(UiItemGrid grid, int width, int height) {
@@ -636,22 +1123,8 @@ final class Dev38MessengerLayout {
     }
 
     UiPresentation style(Player player) {
-        boolean light = backend.preference(player, "theme", "dark").equals("light");
-        boolean reduced = Boolean.parseBoolean(backend.preference(player, "reducedmotion", "false"));
-        String level = backend.preference(player, "quality", "high");
-        boolean enabled = !level.equals("low") && Boolean.parseBoolean(backend.preference(player, "glass", "true"));
-        boolean blur = Boolean.parseBoolean(backend.preference(player, "blur", "true"));
-        String accent = backend.preference(player, "accent", "#79DFFF");
-        int color = accent.matches("#[0-9a-fA-F]{6}") ? Integer.parseInt(accent.substring(1), 16) : 0x79DFFF;
-        GlassMaterial glass = enabled ? new GlassMaterial(light ? 0xECF1F1FA : 0xE4131B2B,
-                0x88000000 | color, 45, blur, !reduced && blur, blur && level.equals("high") ? 2 : 0) : null;
-        var base = light ? LIGHT : DARK;
-        int foregroundAccent = light ? 0xFF000000 | (color & 0xFCFCFC) >>> 2 : 0xFF000000 | color;
-        var theme = new UiPresentation.Theme(enabled ? base.background() : base.background() | 0xFF000000,
-                base.panel(), base.elevated(), base.border(), base.text(), base.muted(), foregroundAccent,
-                base.selected(), foregroundAccent, base.error(), base.success());
-        return new UiPresentation(theme, reduced, false, 0, 140,
-                glass, reduced ? null : new UiTransition(UiTransition.Effect.FADE, 170));
+        var style = AuroraTheme.presentation(player, backend, appearanceAvailable.test(player));
+        return scaleAvailable.test(player) ? AuroraTheme.scale(style, backend.preference(player, "uiscale", "100")) : style;
     }
 
     private UiDocument.Node toggle(Player player, String key, String ru, String en, boolean initial) {
@@ -662,7 +1135,7 @@ final class Dev38MessengerLayout {
     private static UiDocument.Node choice(String key, String title, String selected, List<UiDocument.Option> options) {
         String valid = options.stream().filter(entry -> entry.value().equalsIgnoreCase(selected)).findFirst()
                 .orElse(options.getFirst()).value();
-        return UiNodes.node(key, DROPDOWN).size(242, 16).text(title).action(action(key)).choices(options, valid).build();
+        return UiNodes.node(key, DROPDOWN).size(211, 16).text(title).action(action(key)).choices(options, valid).build();
     }
 
     private static UiDocument.Option option(String id, String label) { return new UiDocument.Option(id, label, true); }

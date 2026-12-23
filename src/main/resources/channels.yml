@@ -18,7 +18,7 @@ channels:
       send: expertchat.channel.local.send
       read: expertchat.channel.local.read
       history: expertchat.channel.local.history
-    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD, FILE]
   global:
     enabled: true
     name: Глобальный
@@ -30,7 +30,7 @@ channels:
       send: expertchat.channel.global.send
       read: expertchat.channel.global.read
       history: expertchat.channel.global.history
-    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD, FILE]
   trade:
     enabled: true
     name: Торговля
@@ -51,4 +51,4 @@ channels:
       send: expertchat.channel.staff.send
       read: expertchat.channel.staff.read
       history: expertchat.channel.staff.history
-    attachments: [IMAGE, GIF, VOICE, STICKER, CARD]
+    attachments: [IMAGE, GIF, VOICE, STICKER, CARD, FILE]

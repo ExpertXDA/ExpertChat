@@ -37,9 +37,30 @@ final class ChatModel {
         }
     }
 
+    record Media(UUID id, Content kind) {}
+
     record Message(UUID id, String destination, UUID author, String authorName, UUID peer, String world,
                    Content kind, String text, Component body, long created, UUID reply, UUID attachment,
-                   long edited, boolean deleted, boolean pinned) {
+                   long edited, boolean deleted, boolean pinned, java.util.List<Media> extraMedia) {
+        Message {
+            extraMedia = java.util.List.copyOf(extraMedia);
+        }
+
+        Message(UUID id, String destination, UUID author, String authorName, UUID peer, String world, Content kind,
+                String text, Component body, long created, UUID reply, UUID attachment, long edited, boolean deleted, boolean pinned) {
+            this(id, destination, author, authorName, peer, world, kind, text, body, created, reply, attachment,
+                    edited, deleted, pinned, java.util.List.of());
+        }
+
+        java.util.List<Media> media() {
+            if (attachment == null || kind == Content.CARD) return java.util.List.of();
+            if (extraMedia.isEmpty()) return java.util.List.of(new Media(attachment, kind));
+            var result = new java.util.ArrayList<Media>(extraMedia.size() + 1);
+            result.add(new Media(attachment, kind));
+            result.addAll(extraMedia);
+            return java.util.List.copyOf(result);
+        }
+
         boolean direct() { return peer != null; }
     }
 

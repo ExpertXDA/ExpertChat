@@ -155,6 +155,13 @@ final class MediaStore {
         return true;
     }
 
+    synchronized void restoreDraft(UUID mediaId, UUID messageId) throws IOException {
+        Entry entry = entries.get(mediaId);
+        if (entry == null || entry.uiScope() == null || !messageId.equals(entry.messageId())) return;
+        var attachment = expires(entry.attachment(), Instant.now().plus(settings.pendingTtl()));
+        update(new Entry(entry.owner(), attachment, null, false, entry.stickerSource(), null, entry.uiScope()));
+    }
+
     synchronized Optional<Entry> active(UUID id) {
         Entry entry = entries.get(id);
         return entry != null && entry.active() && entry.usable(Instant.now()) ? Optional.of(entry) : Optional.empty();
@@ -287,7 +294,7 @@ final class MediaStore {
         MediaAttachment attachment = new MediaAttachment(id, kind, mimeType, length,
                 Integer.parseInt(record.getProperty("width", "0")), Integer.parseInt(record.getProperty("height", "0")),
                 Integer.parseInt(record.getProperty("frames", "0")), Long.parseLong(record.getProperty("duration", "0")),
-                sha256, Instant.ofEpochMilli(Long.parseLong(record.getProperty("expires", "0"))));
+                sha256, Instant.ofEpochMilli(Long.parseLong(record.getProperty("expires", "0"))), record.getProperty("file-name", ""));
         String message = record.getProperty("message");
         String uiSession = record.getProperty("ui-session");
         MediaService.UiScope uiScope = uiSession == null ? null
@@ -319,6 +326,7 @@ final class MediaStore {
         record.setProperty("owner", entry.owner().toString());
         record.setProperty("kind", attachment.kind().name());
         record.setProperty("mime", attachment.mimeType());
+        if (attachment.kind() == MediaKind.FILE) record.setProperty("file-name", attachment.fileName());
         record.setProperty("size", Long.toString(attachment.size()));
         record.setProperty("width", Integer.toString(attachment.width()));
         record.setProperty("height", Integer.toString(attachment.height()));
@@ -379,14 +387,14 @@ final class MediaStore {
 
     private static boolean validMime(String mime) {
         return switch (mime) {
-            case "image/png", "image/jpeg", "image/webp", "image/gif", "audio/ogg" -> true;
+            case "image/png", "image/jpeg", "image/webp", "image/gif", "audio/ogg", "audio/wav", "application/octet-stream" -> true;
             default -> false;
         };
     }
 
     static MediaAttachment expires(MediaAttachment original, Instant expiresAt) {
         return new MediaAttachment(original.id(), original.kind(), original.mimeType(), original.size(), original.width(),
-                original.height(), original.frames(), original.durationMillis(), original.sha256(), expiresAt);
+                original.height(), original.frames(), original.durationMillis(), original.sha256(), expiresAt, original.fileName());
     }
 
     record Slot(UUID id, UUID owner, long length, Path path) { }

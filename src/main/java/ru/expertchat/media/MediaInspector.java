@@ -27,13 +27,22 @@ final class MediaInspector {
     }
 
     MediaAttachment inspect(Path path, UUID id, MediaKind kind, Instant expiresAt) throws IOException {
+        return inspect(path, id, kind, expiresAt, "");
+    }
+
+    MediaAttachment inspect(Path path, UUID id, MediaKind kind, Instant expiresAt, String fileName) throws IOException {
         long length = Files.size(path);
-        require(length >= 12 && length <= settings.maxFileBytes(), "Attachment size outside limits");
+        require(length >= (kind == MediaKind.FILE ? 1 : 12) && length <= settings.maxFileBytes(), "Attachment size outside limits");
         byte[] data;
         try (InputStream input = Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             data = input.readNBytes(settings.maxFileBytes() + 1);
         }
         require(data.length == length, "Attachment changed while being read");
+        if (kind == MediaKind.FILE) {
+            require(MediaAttachment.validFileName(fileName), "Invalid attachment name");
+            return new MediaAttachment(id, kind, "application/octet-stream", length, 0, 0, 0, 0,
+                    digest(data), expiresAt, fileName);
+        }
         if (kind == MediaKind.VOICE) {
             if (fourCC(data, 0, "RIFF") && fourCC(data, 8, "WAVE")) {
                 long duration = pcmDuration(data);

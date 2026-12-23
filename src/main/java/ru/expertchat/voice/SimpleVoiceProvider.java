@@ -22,6 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
     private final Map<UUID, Set<UUID>> groups = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> transmitting = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> deafened = new ConcurrentHashMap<>();
+    private record Speech(UUID group, long heard) {}
+    private final Map<UUID, Speech> speech = new ConcurrentHashMap<>();
     private final ThreadLocal<Admission> approvedJoin = new ThreadLocal<>();
     private volatile VoicechatServerApi api;
 
@@ -48,6 +51,8 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
             api = null;
             groups.clear();
             transmitting.clear();
+            deafened.clear();
+            speech.clear();
         });
         registration.registerEvent(JoinGroupEvent.class, this::checkAdmission, Integer.MAX_VALUE);
         registration.registerEvent(StaticSoundPacketEvent.class, this::checkAudioMembership, Integer.MAX_VALUE);
@@ -80,9 +85,16 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         if (!SoundPacketEvent.SOURCE_GROUP.equals(event.getSource()) || senderMembers == null
                 || !senderGroup.equals(receiverGroup) || !senderMembers.contains(sender.getPlayer().getUuid())
                 || !senderGroup.equals(transmitting.get(sender.getPlayer().getUuid()))
-                || !senderMembers.contains(receiver.getPlayer().getUuid())) {
+                || !senderMembers.contains(receiver.getPlayer().getUuid())
+                || senderGroup.equals(deafened.get(receiver.getPlayer().getUuid()))) {
             event.cancel();
+            return;
         }
+        UUID speaker = sender.getPlayer().getUuid();
+        long time = System.nanoTime();
+        Speech previous = speech.get(speaker);
+        if (previous == null || !senderGroup.equals(previous.group()) || time - previous.heard() >= 80_000_000L)
+            speech.put(speaker, new Speech(senderGroup, time));
     }
 
     @Override
@@ -157,7 +169,10 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         Set<UUID> members = groups.get(group);
         if (members == null || !members.contains(player)) return false;
         if (enabled) transmitting.put(player, group);
-        else transmitting.remove(player, group);
+        else {
+            transmitting.remove(player, group);
+            speech.remove(player);
+        }
         return true;
     }
 
@@ -171,8 +186,36 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         return group.equals(transmitting.get(player));
     }
 
+    @Override public boolean listening(UUID player, UUID group, boolean enabled) {
+        Set<UUID> members = groups.get(group);
+        if (members == null || !members.contains(player)) return false;
+        if (enabled) deafened.remove(player, group);
+        else deafened.put(player, group);
+        return true;
+    }
+
+    @Override public boolean listeningEnabled(UUID player, UUID group) {
+        return !group.equals(deafened.get(player));
+    }
+
+    @Override public Set<UUID> activeSpeakers(UUID player, UUID group) {
+        Set<UUID> members = groups.get(group);
+        if (members == null || !members.contains(player)) return Set.of();
+        boolean listening = listeningEnabled(player, group);
+        long time = System.nanoTime();
+        var result = new java.util.HashSet<UUID>();
+        for (var member : members) {
+            if ((!listening && !member.equals(player)) || !group.equals(transmitting.get(member))) continue;
+            Speech last = speech.get(member);
+            if (last != null && group.equals(last.group()) && time - last.heard() < 650_000_000L) result.add(member);
+        }
+        return Set.copyOf(result);
+    }
+
     @Override public void revoke(UUID player, UUID group) {
         transmitting.remove(player, group);
+        deafened.remove(player, group);
+        speech.computeIfPresent(player, (id, activity) -> group.equals(activity.group()) ? null : activity);
         Set<UUID> members = groups.get(group);
         if (members != null) {
             members.remove(player);
@@ -212,6 +255,8 @@ final class SimpleVoiceProvider implements VoiceProvider, VoicechatPlugin {
         }
         members.clear();
         transmitting.values().removeIf(group::equals);
+        deafened.values().removeIf(group::equals);
+        speech.values().removeIf(activity -> group.equals(activity.group()));
         if (current == null || current.getGroup(group) == null || current.removeGroup(group)) {
             groups.remove(group);
             return true;

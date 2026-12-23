@@ -38,6 +38,7 @@ limits:
 retention-days:
   voice: 14
   sticker: 30
+  file: 30
 
 stickers:
   allow-user-packs: false
